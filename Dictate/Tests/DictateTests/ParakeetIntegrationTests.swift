@@ -99,8 +99,8 @@ final class ParakeetIntegrationTests: XCTestCase {
         let phraseCount = words.components(separatedBy: "ask not").count - 1
         XCTAssertEqual(phraseCount, repetitions, "Every repeated passage must survive multi-window transcription: \(text)")
 
-        // Past 30 s the live preview locks earlier speech at a pause; the final
-        // transcript must still keep every passage.
+        // Past 30 s the full-window live preview locks earlier speech at a pause;
+        // the final transcript must still keep every passage.
         let (draft, windowed) = try await Self.windowedTranscription(of: extendedURL, transcriber: transcriber)
         guard case let .success(windowedText) = windowed else { return XCTFail("Expected a windowed final: \(windowed)") }
         print("Parakeet windowed text: \(windowedText)")
@@ -111,6 +111,18 @@ final class ParakeetIntegrationTests: XCTestCase {
             repetitions,
             "Locking at a pause must not drop or split a passage: \(windowedText)"
         )
+
+        // Default 4 s sliding-window mode streams live drafts and finalizes the
+        // complete recording accurately.
+        let (streamedDraft, streamedFinal) = try await Self.slidingWindowTranscription(
+            of: extendedURL, transcriber: transcriber
+        )
+        XCTAssertTrue(streamedDraft.lowercased().contains("ask not"))
+        guard case let .success(streamedFinalText) = streamedFinal else {
+            return XCTFail("Expected a full-recording final after sliding-window drafts: \(streamedFinal)")
+        }
+        let finalWords = streamedFinalText.lowercased().split { !$0.isLetter }.map(String.init).joined(separator: " ")
+        XCTAssertEqual(finalWords.components(separatedBy: "ask not").count - 1, repetitions)
     }
 
     @MainActor
@@ -124,9 +136,14 @@ final class ParakeetIntegrationTests: XCTestCase {
             recordingFileStore: store, recordingSnapshotter: ActiveWAVRecordingSnapshotter(), transcriber: transcriber
         )
         defer { preview.cleanup() }
+        var fullWindowSettings = DictateAccuracySettings.default
+        fullWindowSettings.liveDraftMode = .fullWindow
+        let draftOptions = TranscriptionRequestOptions(
+            settings: fullWindowSettings, customWords: [], isFinalPass: false
+        )
         let draftStart = ContinuousClock.now
         var drafts: [String] = []
-        preview.start(recordingURL: recordingURL, minimumInterval: 0.05) { drafts.append($0) }
+        preview.start(recordingURL: recordingURL, minimumInterval: 0.05, options: draftOptions) { drafts.append($0) }
         for _ in 0..<1_000 where drafts.isEmpty {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -136,6 +153,28 @@ final class ParakeetIntegrationTests: XCTestCase {
         let finalStart = ContinuousClock.now
         let final = await preview.finalTranscription(recordingURL: recordingURL)
         print("Parakeet windowed final: \(ContinuousClock.now - finalStart)")
+        return (draft, final)
+    }
+
+    @MainActor
+    private static func slidingWindowTranscription(
+        of recordingURL: URL,
+        transcriber: ParakeetTranscriber
+    ) async throws -> (draft: String, final: TranscriptionOutcome) {
+        let store = try TemporaryRecordingFileStore()
+        defer { try? store.cleanupInstance() }
+        let preview = LiveTranscriptionPreview(
+            recordingFileStore: store, recordingSnapshotter: ActiveWAVRecordingSnapshotter(), transcriber: transcriber
+        )
+        defer { preview.cleanup() }
+        var drafts: [String] = []
+        preview.start(recordingURL: recordingURL, minimumInterval: 0.05) { drafts.append($0) }
+        for _ in 0..<1_000 where drafts.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await preview.stop()?.value
+        let draft = try XCTUnwrap(drafts.last, "Expected a 4 s sliding-window live draft")
+        let final = await preview.finalTranscription(recordingURL: recordingURL, options: .default).simpleOutcome
         return (draft, final)
     }
 }

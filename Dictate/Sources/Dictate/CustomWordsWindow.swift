@@ -1,4 +1,5 @@
 import AppKit
+import DictateSpeechCore
 import SwiftUI
 
 /// Holds the editable list and persists every change, so there is no Save step.
@@ -27,49 +28,132 @@ final class CustomWordStore: ObservableObject {
 struct CustomWordsView: View {
     @ObservedObject var store: CustomWordStore
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("When Dictate hears the words on the left, it writes the text on the right. Matching ignores capitals and spaces.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    @FocusState private var focusedWrittenWord: UUID?
 
-            if store.words.isEmpty {
-                Text("No custom words yet.")
-                    .foregroundStyle(.secondary)
+    private var hasAcousticBooster: Bool {
+        LocalModelCatalog.isInstalled(.ctc110m)
+    }
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Custom Words")
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .accessibilityAddTraits(.isHeader)
+                        Label(
+                            hasAcousticBooster
+                                ? "CTC acoustic context-biasing active + exact spelling overrides"
+                                : "Exact overrides active (install CTC-110M via dictate-bench for acoustic biasing)",
+                            systemImage: hasAcousticBooster ? "waveform.badge.magnifyingglass" : "textformat.abc"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    addButton
+                }
+
+                if store.words.isEmpty {
+                    ContentUnavailableView(
+                        "No custom words yet",
+                        systemImage: "character.book.closed",
+                        description: Text("Add a target term for acoustic context-biasing, or pair a heard phrase with an exact spelling.")
+                    )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach($store.words) { $word in
-                            HStack(spacing: 8) {
-                                TextField("Heard, e.g. block swap", text: $word.heard)
-                                Image(systemName: "arrow.right")
-                                    .foregroundStyle(.secondary)
-                                    .accessibilityHidden(true)
-                                TextField("Written, e.g. Bloxwap", text: $word.written)
-                                Button {
-                                    store.remove(word)
-                                } label: {
-                                    Image(systemName: "minus.circle")
-                                }
-                                .buttonStyle(.borderless)
-                                .accessibilityLabel("Remove")
+                } else {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            HStack(spacing: 12) {
+                                Text("When Dictate hears (optional)")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Spacer().frame(width: 16)
+                                Text("Write / boost term")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Spacer().frame(width: 26)
                             }
-                            .textFieldStyle(.roundedBorder)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+
+                            ForEach($store.words) { $word in
+                                Divider()
+                                HStack(spacing: 12) {
+                                    TextField("Optional heard phrase", text: $word.heard)
+                                        .accessibilityLabel("Optional heard phrase")
+                                    Image(systemName: word.trimmedHeard.isEmpty ? "waveform" : "arrow.right")
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 16)
+                                        .accessibilityHidden(true)
+                                    TextField("Target spelling (e.g. Bloxwap)", text: $word.written)
+                                        .focused($focusedWrittenWord, equals: word.id)
+                                        .accessibilityLabel("Target spelling")
+                                    Button {
+                                        store.remove(word)
+                                    } label: {
+                                        Image(systemName: "minus.circle")
+                                            .frame(width: 26, height: 26)
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(.secondary)
+                                    .help("Remove word")
+                                    .accessibilityLabel(word.trimmedWritten.isEmpty ? "Remove word" : "Remove \(word.trimmedWritten)")
+                                }
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.large)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .id(word.id)
+                            }
+                        }
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16)
+                                .strokeBorder(.quaternary, lineWidth: 1)
+                                .allowsHitTesting(false)
                         }
                     }
                 }
-            }
 
-            Button {
-                store.add()
-            } label: {
-                Label("Add Word", systemImage: "plus")
+                Text(
+                    "Leave the left column blank for CTC acoustic biasing only, or fill both columns to also enforce an exact replacement. Changes apply on your next recording."
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
             }
+            .onChange(of: store.words.count) { oldCount, newCount in
+                guard newCount > oldCount, let added = store.words.last else { return }
+                scroll.scrollTo(added.id, anchor: .bottom)
+                focusedWrittenWord = added.id
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
         }
-        .padding(16)
-        .frame(minWidth: 460, minHeight: 240)
+        .frame(minWidth: 540, minHeight: 300)
+        .background {
+            LinearGradient(
+                colors: [.indigo.opacity(0.15), .clear, .teal.opacity(0.09)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+        }
+    }
+
+    @ViewBuilder
+    private var addButton: some View {
+        let button = Button(action: store.add) {
+            Label("Add Word", systemImage: "plus")
+        }
+        .controlSize(.large)
+        .buttonBorderShape(.capsule)
+
+        if #available(macOS 26, *) {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
     }
 }
 
@@ -86,8 +170,11 @@ final class CustomWordsWindowController {
             ))
             window.title = "Custom Words"
             window.styleMask = [.titled, .closable, .resizable]
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.styleMask.insert(.fullSizeContentView)
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 480, height: 300))
+            window.setContentSize(NSSize(width: 600, height: 350))
             window.center()
             self.window = window
         }

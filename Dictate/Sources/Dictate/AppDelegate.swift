@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let hotKeyController: HotKeyController
     let audioInputSelection: AudioInputSelection
     let customWordsWindow = CustomWordsWindowController()
+    let accuracyPreferencesWindow = AccuracyPreferencesWindowController()
     private var engineStateObservation: AnyCancellable?
 
     override convenience init() {

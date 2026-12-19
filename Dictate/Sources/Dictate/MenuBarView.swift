@@ -5,6 +5,7 @@ import SwiftUI
 /// The one exception is the custom-words editor, which opens its own window.
 struct MenuBarView: View {
     let showCustomWords: () -> Void
+    let showAccuracyPreferences: () -> Void
     @EnvironmentObject var engine: TranscriptionEngine
     @EnvironmentObject var hotKeyController: HotKeyController
     @EnvironmentObject var audioInputSelection: AudioInputSelection
@@ -74,6 +75,10 @@ struct MenuBarView: View {
 
         Button { showCustomWords() } label: {
             Label("Custom Words…", systemImage: "character.book.closed")
+        }
+
+        Button { showAccuracyPreferences() } label: {
+            Label("Accuracy & Models…", systemImage: "slider.horizontal.3")
         }
 
         Divider()

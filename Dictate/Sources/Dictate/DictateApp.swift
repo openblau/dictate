@@ -6,10 +6,13 @@ struct DictateApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarView(showCustomWords: { appDelegate.customWordsWindow.show() })
-                .environmentObject(appDelegate.transcriptionEngine)
-                .environmentObject(appDelegate.hotKeyController)
-                .environmentObject(appDelegate.audioInputSelection)
+            MenuBarView(
+                showCustomWords: { appDelegate.customWordsWindow.show() },
+                showAccuracyPreferences: { appDelegate.accuracyPreferencesWindow.show() }
+            )
+            .environmentObject(appDelegate.transcriptionEngine)
+            .environmentObject(appDelegate.hotKeyController)
+            .environmentObject(appDelegate.audioInputSelection)
         } label: {
             MenuBarIcon()
                 .environmentObject(appDelegate.transcriptionEngine)

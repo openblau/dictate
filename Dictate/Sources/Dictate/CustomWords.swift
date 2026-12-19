@@ -1,17 +1,75 @@
+import FluidAudio
 import Foundation
 
-/// One user-defined spelling: whenever the recognizer writes `heard`, Dictate
-/// writes `written` instead. This fixes names the model hears correctly but
-/// cannot spell, such as a company name that sounds like ordinary words.
+/// One user-defined vocabulary entry.
+/// - Leave `heard` empty and fill `written` to boost acoustic recognition via
+///   CTC context-biasing (e.g. `""` → `"Bloxwap"`).
+/// - Fill both `heard` and `written` to boost `written` acoustically (with
+///   `heard` as an alias) and also apply an exact post-decode spelling override.
 struct CustomWord: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var heard: String
     var written: String
 
-    /// A rule with nothing to match or nothing to write is ignored.
+    var trimmedHeard: String {
+        heard.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var trimmedWritten: String {
+        written.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Valid for acoustic CTC context-biasing whenever a target spelling exists.
+    var isAcousticTerm: Bool {
+        !trimmedWritten.isEmpty
+    }
+
+    /// Valid for post-decode exact regex replacement when both columns are filled.
+    var isReplacementRule: Bool {
+        !trimmedHeard.isEmpty && !trimmedWritten.isEmpty
+    }
+
+    /// Retained for compatibility: an entry is usable if it provides a spelling.
     var isUsable: Bool {
-        !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !written.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        isAcousticTerm
+    }
+}
+
+/// Converts Dictate's Custom Words list into a FluidAudio `CustomVocabularyContext`
+/// for acoustic CTC word spotting.
+enum CustomWordVocabularyBuilder {
+    static func buildContext(from words: [CustomWord]) -> CustomVocabularyContext? {
+        var termsByCanonical: [String: (written: String, aliases: [String])] = [:]
+        var orderedKeys: [String] = []
+
+        for word in words where word.isAcousticTerm {
+            let written = word.trimmedWritten
+            let key = written.lowercased()
+            let heard = word.trimmedHeard
+
+            if var existing = termsByCanonical[key] {
+                if !heard.isEmpty,
+                   heard.lowercased() != key,
+                   !existing.aliases.contains(where: { $0.caseInsensitiveCompare(heard) == .orderedSame }) {
+                    existing.aliases.append(heard)
+                    termsByCanonical[key] = existing
+                }
+            } else {
+                orderedKeys.append(key)
+                let aliases = (!heard.isEmpty && heard.lowercased() != key) ? [heard] : []
+                termsByCanonical[key] = (written: written, aliases: aliases)
+            }
+        }
+
+        let terms: [CustomVocabularyTerm] = orderedKeys.compactMap { key in
+            guard let entry = termsByCanonical[key] else { return nil }
+            return CustomVocabularyTerm(
+                text: entry.written,
+                aliases: entry.aliases.isEmpty ? nil : entry.aliases
+            )
+        }
+        guard !terms.isEmpty else { return nil }
+        return CustomVocabularyContext(terms: terms)
     }
 }
 
@@ -34,9 +92,9 @@ enum CustomWordPreference {
     }
 }
 
-/// Applies custom words to recognizer output. Matching ignores case, only
-/// matches whole words, and treats the gaps between the words of `heard` as
-/// optional, so "block swap" also matches "blockswap" and "Block-Swap".
+/// Applies exact custom-word replacement rules (`heard` → `written`) to
+/// recognizer output. Target-only acoustic terms (empty `heard`) are handled
+/// by `ContextBiasingService` and ignored here.
 struct CustomWordReplacer: Sendable {
     private struct Rule: @unchecked Sendable {
         let expression: NSRegularExpression
@@ -50,7 +108,7 @@ struct CustomWordReplacer: Sendable {
     init(words: [CustomWord]) {
         // Longest phrase first, so a short rule cannot consume part of the
         // text a longer rule was written for.
-        let usable = words.filter(\.isUsable).sorted { $0.heard.count > $1.heard.count }
+        let usable = words.filter(\.isReplacementRule).sorted { $0.heard.count > $1.heard.count }
         rules = usable.compactMap { word in
             let parts = word.heard
                 .split(whereSeparator: { $0.isWhitespace || $0 == "-" })
@@ -60,7 +118,7 @@ struct CustomWordReplacer: Sendable {
             guard let expression = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
                 return nil
             }
-            let written = word.written.trimmingCharacters(in: .whitespacesAndNewlines)
+            let written = word.trimmedWritten
             return Rule(expression: expression, template: NSRegularExpression.escapedTemplate(for: written))
         }
     }

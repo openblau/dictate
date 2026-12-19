@@ -37,20 +37,41 @@ let package = Package(
     platforms: [.macOS(minimumSystemVersion)],
     products: [
         .executable(name: executableName, targets: [executableName]),
+        .executable(name: "dictate-bench", targets: ["DictateBench"]),
+        .library(name: "DictateSpeechCore", targets: ["DictateSpeechCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.3"),
     ],
     targets: [
+        .target(
+            name: "DictateSpeechCore",
+            dependencies: [.product(name: "FluidAudio", package: "FluidAudio")],
+            path: "Sources/DictateSpeechCore"
+        ),
         .executableTarget(
             name: executableName,
-            dependencies: [.product(name: "FluidAudio", package: "FluidAudio")],
+            dependencies: [
+                .target(name: "DictateSpeechCore"),
+                .product(name: "FluidAudio", package: "FluidAudio"),
+            ],
             path: "Sources/Dictate",
             resources: [.process("Resources")]
         ),
+        .executableTarget(
+            name: "DictateBench",
+            dependencies: [
+                .target(name: "DictateSpeechCore"),
+                .product(name: "FluidAudio", package: "FluidAudio"),
+            ],
+            path: "Sources/DictateBench"
+        ),
         .testTarget(
             name: "DictateTests",
-            dependencies: [.target(name: executableName)],
+            dependencies: [
+                .target(name: executableName),
+                .target(name: "DictateSpeechCore"),
+            ],
             path: "Tests/DictateTests"
         ),
     ]

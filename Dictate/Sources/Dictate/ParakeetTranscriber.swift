@@ -1,3 +1,4 @@
+import Accelerate
 import CoreML
 import DictateSpeechCore
 import FluidAudio
@@ -431,50 +432,60 @@ private actor FluidAudioParakeetRecognizer: ParakeetRecognizing {
                 models: models,
                 chunkCache: options.isFinalPass ? nil : chunkCache
             )
-            outputText = nativeResult.text
-            baseConfidence = nativeResult.metadata.confidence
-            baseProcessingTime = nativeResult.metadata.processingTime
-            mappedTimings = nativeResult.metadata.tokenTimings.map { timing in
-                TranscriptTokenTiming(
-                    token: timing.token,
-                    tokenId: timing.tokenId,
-                    startTime: timing.startTime + offset,
-                    endTime: timing.endTime + offset,
-                    confidence: timing.confidence
+            // FluidAudio #909 parity: if Parakeet Ultra returns a whole-window blank
+            // on >= 2 s of non-silent audio (RMS >= 0.003), fall back to AsrManager's
+            // empty-decode recovery ladder (.encoderFull / .trimmedTail).
+            if nativeResult.text.isEmpty, Self.shouldAttemptEmptyDecodeRecovery(samples: samples) {
+                let recovered = try await decodeWithAsrManager(
+                    samples: samples,
+                    offset: offset,
+                    settings: settings,
+                    asrConfig: asrConfig,
+                    models: models
                 )
-            }
-            if options.isFinalPass, settings.enableContextBiasing, !options.customWords.isEmpty {
-                rawTimings = nativeResult.metadata.tokenTimings.map { timing in
-                    TokenTiming(
+                outputText = recovered.text
+                baseConfidence = recovered.confidence
+                baseProcessingTime = recovered.processingTime
+                rawTimings = recovered.rawTimings
+                mappedTimings = recovered.mappedTimings
+            } else {
+                outputText = nativeResult.text
+                baseConfidence = nativeResult.metadata.confidence
+                baseProcessingTime = nativeResult.metadata.processingTime
+                mappedTimings = nativeResult.metadata.tokenTimings.map { timing in
+                    TranscriptTokenTiming(
                         token: timing.token,
                         tokenId: timing.tokenId,
-                        startTime: timing.startTime,
-                        endTime: timing.endTime,
+                        startTime: timing.startTime + offset,
+                        endTime: timing.endTime + offset,
                         confidence: timing.confidence
                     )
                 }
+                if options.isFinalPass, settings.enableContextBiasing, !options.customWords.isEmpty {
+                    rawTimings = nativeResult.metadata.tokenTimings.map { timing in
+                        TokenTiming(
+                            token: timing.token,
+                            tokenId: timing.tokenId,
+                            startTime: timing.startTime,
+                            endTime: timing.endTime,
+                            confidence: timing.confidence
+                        )
+                    }
+                }
             }
         } else {
-            let activeManager = ensureManager(for: settings, asrConfig: asrConfig, models: models)
-            var decoder = TdtDecoderState.make(decoderLayers: models.version.decoderLayers)
-            let asrResult = try await activeManager.transcribe(
-                samples,
-                decoderState: &decoder,
-                language: settings.languageHint.fluidLanguage
+            let fallback = try await decodeWithAsrManager(
+                samples: samples,
+                offset: offset,
+                settings: settings,
+                asrConfig: asrConfig,
+                models: models
             )
-            outputText = asrResult.text
-            baseConfidence = asrResult.confidence
-            baseProcessingTime = asrResult.processingTime
-            rawTimings = asrResult.tokenTimings ?? []
-            mappedTimings = rawTimings.map { timing in
-                TranscriptTokenTiming(
-                    token: timing.token,
-                    tokenId: timing.tokenId,
-                    startTime: timing.startTime + offset,
-                    endTime: timing.endTime + offset,
-                    confidence: timing.confidence
-                )
-            }
+            outputText = fallback.text
+            baseConfidence = fallback.confidence
+            baseProcessingTime = fallback.processingTime
+            rawTimings = fallback.rawTimings
+            mappedTimings = fallback.mappedTimings
         }
 
         // Optional Two-Pass ASR on key-up when the user opted into a local second-pass model.
@@ -572,6 +583,58 @@ private actor FluidAudioParakeetRecognizer: ParakeetRecognizing {
             seamGapRepair: defaultSettings.seamGapRepair
         )
         prewarmTask = nil
+    }
+
+    private struct BaseDecodeResult {
+        let text: String
+        let confidence: Float?
+        let processingTime: TimeInterval?
+        let rawTimings: [TokenTiming]
+        let mappedTimings: [TranscriptTokenTiming]
+    }
+
+    private func decodeWithAsrManager(
+        samples: [Float],
+        offset: TimeInterval,
+        settings: DictateAccuracySettings,
+        asrConfig: ASRConfig,
+        models: AsrModels
+    ) async throws -> BaseDecodeResult {
+        let activeManager = ensureManager(for: settings, asrConfig: asrConfig, models: models)
+        var decoder = TdtDecoderState.make(decoderLayers: models.version.decoderLayers)
+        let asrResult = try await activeManager.transcribe(
+            samples,
+            decoderState: &decoder,
+            language: settings.languageHint.fluidLanguage
+        )
+        let rawTimings = asrResult.tokenTimings ?? []
+        let mappedTimings = rawTimings.map { timing in
+            TranscriptTokenTiming(
+                token: timing.token,
+                tokenId: timing.tokenId,
+                startTime: timing.startTime + offset,
+                endTime: timing.endTime + offset,
+                confidence: timing.confidence
+            )
+        }
+        return BaseDecodeResult(
+            text: asrResult.text,
+            confidence: asrResult.confidence,
+            processingTime: asrResult.processingTime,
+            rawTimings: rawTimings,
+            mappedTimings: mappedTimings
+        )
+    }
+
+    /// Mirrors FluidAudio's `#909` empty-decode energy gate (`>= 2 s`, RMS `>= 0.003`).
+    private static func shouldAttemptEmptyDecodeRecovery(samples: [Float]) -> Bool {
+        guard samples.count >= 2 * ASRConstants.sampleRate else { return false }
+        var rms: Float = 0
+        samples.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            vDSP_rmsqv(base, 1, &rms, vDSP_Length(samples.count))
+        }
+        return rms >= 0.003
     }
 }
 

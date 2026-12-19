@@ -75,6 +75,29 @@ final class AccuracyPipelineTests: XCTestCase {
             XCTAssertGreaterThan(bounds.lowerBound, 4_000)
         }
 
+        // Regression: softer trailing words (-26 dB below a loud opening peak) must
+        // never be sliced off by adaptive VAD bounds.
+        var trailingSoftSpeech = [Float](repeating: 0.0001, count: sampleRate * 3)
+        for sampleIndex in (sampleRate / 2)..<sampleRate {
+            trailingSoftSpeech[sampleIndex] = 0.25 * sin(Float(sampleIndex) * 0.1) // loud peak (~-12 dBFS)
+        }
+        for sampleIndex in (sampleRate * 2)..<(sampleRate * 3 - 800) {
+            trailingSoftSpeech[sampleIndex] = 0.012 * sin(Float(sampleIndex) * 0.15) // soft trailing words (~-38 dBFS)
+        }
+        let trailingBounds = AudioFrontEndMath.adaptiveSpeechBounds(
+            samples: trailingSoftSpeech,
+            sampleRate: sampleRate,
+            paddingSeconds: 0.25
+        )
+        XCTAssertNotNil(trailingBounds)
+        if let trailingBounds {
+            XCTAssertGreaterThanOrEqual(
+                trailingBounds.upperBound,
+                sampleRate * 3 - 1_600,
+                "Softer trailing words must remain inside VAD bounds"
+            )
+        }
+
         // Digital silence is rejected.
         let silence = [Float](repeating: 0, count: sampleRate)
         XCTAssertFalse(AudioFrontEndMath.adaptiveContainsSpeech(samples: silence, sampleRate: sampleRate))
@@ -143,14 +166,15 @@ final class AccuracyPipelineTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let store = AccuracySettingsStore(defaults: defaults)
-        XCTAssertEqual(store.settings.liveDraftMode, .slidingWindow4s)
+        XCTAssertEqual(store.settings.liveDraftMode, .fullWindow)
         XCTAssertEqual(store.settings.finalPassMode, .fullRecording)
         XCTAssertEqual(store.settings.encoderComputeUnit, .neuralEngine)
+        XCTAssertFalse(store.settings.enableVADTrimming)
         XCTAssertFalse(store.settings.enableITN)
         XCTAssertEqual(store.settings.speechEnhancement, .off)
         XCTAssertEqual(store.settings.secondPassModel, .none)
 
-        store.settings.liveDraftMode = .fullWindow
+        store.settings.liveDraftMode = .slidingWindow4s
         store.settings.enableITN = true
         store.settings.dualDecodeArbitration = true
         store.settings.languageHint = .english
@@ -160,7 +184,7 @@ final class AccuracyPipelineTests: XCTestCase {
         let legacyJSON = Data(#"{"finalPassMode":"fullRecording","enableITN":true}"#.utf8)
         defaults.set(legacyJSON, forKey: DictateAccuracyPreference.defaultsKey)
         let decodedLegacy = DictateAccuracyPreference.load(from: defaults)
-        XCTAssertEqual(decodedLegacy.liveDraftMode, .slidingWindow4s)
+        XCTAssertEqual(decodedLegacy.liveDraftMode, .fullWindow)
         XCTAssertTrue(decodedLegacy.enableITN)
 
         store.resetToOptimalDefaults()
@@ -180,8 +204,12 @@ final class AccuracyPipelineTests: XCTestCase {
             recordingSnapshotter: FileCopyingSnapshotter(),
             transcriber: transcriber
         )
+        var slidingSettings = DictateAccuracySettings.default
+        slidingSettings.liveDraftMode = .slidingWindow4s
+        let slidingOptions = TranscriptionRequestOptions(settings: slidingSettings, customWords: [], isFinalPass: false)
+
         var drafts: [String] = []
-        preview.start(recordingURL: recordingURL, minimumInterval: 0.05) { drafts.append($0) }
+        preview.start(recordingURL: recordingURL, minimumInterval: 0.05, options: slidingOptions) { drafts.append($0) }
         for _ in 0..<500 where drafts.isEmpty {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -253,8 +281,12 @@ final class AccuracyPipelineTests: XCTestCase {
         )
         defer { preview.cleanup() }
 
+        var slidingSettings = DictateAccuracySettings.default
+        slidingSettings.liveDraftMode = .slidingWindow4s
+        let slidingOptions = TranscriptionRequestOptions(settings: slidingSettings, customWords: [], isFinalPass: false)
+
         var drafts: [String] = []
-        preview.start(recordingURL: recordingURL, minimumInterval: 0.05) { drafts.append($0) }
+        preview.start(recordingURL: recordingURL, minimumInterval: 0.05, options: slidingOptions) { drafts.append($0) }
         for _ in 0..<500 where drafts.isEmpty {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -295,26 +327,19 @@ final class AccuracyPipelineTests: XCTestCase {
         let third = await session.append(samples: chunk100ms, sampleRate: 16_000)
         XCTAssertEqual(third, "Hello")
 
-        // 0.4 s: < 0.2 s step since 0.3 s -> skipped.
-        let fourth = await session.append(samples: chunk100ms, sampleRate: 16_000)
-        XCTAssertNil(fourth)
-
-        // 0.5 s: 0.2 s step since 0.3 s -> updates immediately with "Hello world".
+        // 0.4 s -> 0.5 s: updates on every 100 ms tick (>= 0.08 s step) with "Hello world".
+        _ = await session.append(samples: chunk100ms, sampleRate: 16_000)
         let at500ms = await session.append(samples: chunk100ms, sampleRate: 16_000)
         XCTAssertEqual(at500ms, "Hello world")
 
-        // 0.6 s: < 0.2 s step since 0.5 s -> skipped.
-        let at600ms = await session.append(samples: chunk100ms, sampleRate: 16_000)
-        XCTAssertNil(at600ms)
-
         var latest = at500ms
-        for _ in 0..<6 {
+        for _ in 0..<7 {
             if let draft = await session.append(samples: chunk100ms, sampleRate: 16_000) {
                 latest = draft
             }
         }
         XCTAssertEqual(latest, "Hello world today")
-        XCTAssertGreaterThanOrEqual(fakeDecoder.recordedWindowSizes.count, 3)
+        XCTAssertGreaterThanOrEqual(fakeDecoder.recordedWindowSizes.count, 4)
     }
 
     func testHybridSlidingWindowCommitsAtWordBoundariesAndBoundsBufferAcrossLongSpeech() async throws {
@@ -409,6 +434,17 @@ final class AccuracyPipelineTests: XCTestCase {
             punctuationTokenIds: punct
         )
         XCTAssertEqual(silenceDrop, 0, "Speech after a long silence gap must not be dropped")
+
+        // Regression: a lone trailing punctuation token (e.g. `.`) in committed text
+        // must NEVER match a later `.` at the end of the volatile window and wipe out
+        // newly spoken words.
+        let punctNoWipeDrop = HybridSlidingWindowDraftSession.overlapDropCount(
+            committed: SlidingWindowDecodeOutput(tokenIds: [1, 2, 7], timestamps: [80, 88, 92]),
+            window: SlidingWindowDecodeOutput(tokenIds: [6, 7], timestamps: [95, 97]),
+            vocabulary: vocab,
+            punctuationTokenIds: punct
+        )
+        XCTAssertEqual(punctNoWipeDrop, 0, "A trailing punctuation match must never wipe out new volatile words")
 
         // Word-boundary split walks back over subword continuation crossing centerEndFrame = 50.
         let commitCount = HybridSlidingWindowDraftSession.wordBoundaryCommitCount(

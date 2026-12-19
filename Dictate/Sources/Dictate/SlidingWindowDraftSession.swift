@@ -112,7 +112,7 @@ actor HybridSlidingWindowDraftSession: StreamingDraftSession {
         var leftContextSeconds: TimeInterval = 2.0
         var rightContextSeconds: TimeInterval = 0.5
         var minInitialAudioSeconds: TimeInterval = ASRConstants.minimumAudioDurationSeconds
-        var volatileStepSeconds: TimeInterval = 0.20
+        var volatileStepSeconds: TimeInterval = 0.08
 
         static let `default` = Configuration()
     }
@@ -323,30 +323,32 @@ actor HybridSlidingWindowDraftSession: StreamingDraftSession {
         let lastCommittedFrame = committed.timestamps[committed.timestamps.count - 1]
         let lastCommittedToken = committed.tokenIds[committed.tokenIds.count - 1]
 
-        // Stage 1: Exact suffix of `committed` aligned anywhere in `window`
-        // within a tight global-frame tolerance.
+        // Stage 1: Exact multi-token suffix of `committed` (length >= 2) aligned
+        // anywhere in `window` within a tight global-frame tolerance.
         let maxDirectLen = min(12, min(committed.tokenIds.count, window.tokenIds.count))
-        for len in stride(from: maxDirectLen, through: 1, by: -1) {
-            let tolerance = len == 1 ? 6 : 12
-            if let bestStart = bestAlignedWindowStart(
-                committed: committed,
-                committedEnd: committed.tokenIds.count,
-                length: len,
-                window: window,
-                tolerance: tolerance
-            ) {
-                var drop = bestStart + len
-                if drop < window.tokenIds.count,
-                   window.tokenIds[drop] == lastCommittedToken,
-                   punctuationTokenIds.contains(window.tokenIds[drop]) {
-                    drop += 1
+        if maxDirectLen >= 2 {
+            for len in stride(from: maxDirectLen, through: 2, by: -1) {
+                if let bestStart = bestAlignedWindowStart(
+                    committed: committed,
+                    committedEnd: committed.tokenIds.count,
+                    length: len,
+                    window: window,
+                    tolerance: 12
+                ) {
+                    var drop = bestStart + len
+                    if drop < window.tokenIds.count,
+                       window.tokenIds[drop] == lastCommittedToken,
+                       punctuationTokenIds.contains(window.tokenIds[drop]) {
+                        drop += 1
+                    }
+                    return drop
                 }
-                return drop
             }
         }
 
-        // Stage 2: Match a suffix ending 1-2 tokens earlier in `committed` to
-        // tolerate punctuation changes or subword re-tokenization of the seam word.
+        // Stage 2: Match a multi-token suffix ending 1-2 tokens earlier in `committed`
+        // BEFORE falling back to single-token matching, so trailing punctuation changes
+        // or seam-word re-tokenization never misfire against a later punctuation mark.
         for skip in 1...2 where committed.tokenIds.count - skip >= 2 {
             let prefixEnd = committed.tokenIds.count - skip
             let maxLen = min(10, min(prefixEnd, window.tokenIds.count))
@@ -372,6 +374,19 @@ actor HybridSlidingWindowDraftSession: StreamingDraftSession {
                     return drop
                 }
             }
+        }
+
+        // Stage 2b: Tight single-token match for non-punctuation words only (never
+        // allow a lone `.` or `,` to wipe out the volatile tail).
+        if !punctuationTokenIds.contains(lastCommittedToken),
+           let bestStart = bestAlignedWindowStart(
+               committed: committed,
+               committedEnd: committed.tokenIds.count,
+               length: 1,
+               window: window,
+               tolerance: 3
+           ) {
+            return bestStart + 1
         }
 
         // Stage 3: Timestamp fallback (e.g., > 2 s silence separating the committed

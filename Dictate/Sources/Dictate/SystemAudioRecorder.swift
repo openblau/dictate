@@ -12,10 +12,15 @@ final class SystemAudioRecorder: NSObject, AudioRecording {
     private static let startupAttemptCount = 3
     private static let readinessTimeout: Duration = .seconds(3)
     private static let pollInterval: Duration = .milliseconds(20)
+    /// Brief post-release capture tail on key-up so audio still in flight through
+    /// USB interfaces / CoreAudio buffers (and natural release anticipation on the
+    /// final spoken word) is preserved before closing the microphone.
+    static let defaultStopTailGrace: Duration = .milliseconds(150)
 
     private let inputResolver: any AudioInputResolving
     private let sink: CapturedAudioSink
     private let input: any MicrophoneInputDriving
+    private let stopTailGrace: Duration
     private let eventHandler: @MainActor (RecorderEvent) -> Void
     private var activeDevice: AudioInputDevice?
     private var prepared = false
@@ -35,10 +40,12 @@ final class SystemAudioRecorder: NSObject, AudioRecording {
         url: URL,
         inputResolver: any AudioInputResolving,
         input: any MicrophoneInputDriving = MicrophoneInput(),
+        stopTailGrace: Duration = SystemAudioRecorder.defaultStopTailGrace,
         eventHandler: @escaping @MainActor (RecorderEvent) -> Void
     ) throws {
         self.inputResolver = inputResolver
         self.input = input
+        self.stopTailGrace = stopTailGrace
         self.eventHandler = eventHandler
         let settings: [String: Any] = [
             AVFormatIDKey: Int(kAudioFormatLinearPCM),
@@ -110,12 +117,16 @@ final class SystemAudioRecorder: NSObject, AudioRecording {
         guard running else { return .notRecording }
         running = false
         cancelTimers()
-        let completion = Task { @MainActor [self] in await finalizeCapture() }
+        let grace = stopTailGrace
+        let completion = Task { @MainActor [self] in await finalizeCapture(grace: grace) }
         completionTask = completion
         return await completion.value
     }
 
-    private func finalizeCapture() async -> RecorderStopOutcome {
+    private func finalizeCapture(grace: Duration = .zero) async -> RecorderStopOutcome {
+        if grace > .zero, !cancelled {
+            try? await Task.sleep(for: grace)
+        }
         // Stops callbacks and drains the audio writer before finalizing the file.
         await input.close()
         guard !cancelled else { return .cancelled }

@@ -67,11 +67,11 @@ public enum AudioFrontEndMath {
 
     /// Finds the trimmed sample range `[start, end)` around active speech frames,
     /// preserving `paddingSeconds` of natural context on both ends so leading
-    /// consonants and trailing syllables are never clipped.
+    /// consonants and softer trailing words are never clipped.
     public static func adaptiveSpeechBounds(
         samples: [Float],
         sampleRate: Int = 16_000,
-        paddingSeconds: Double = 0.25
+        paddingSeconds: Double = 0.45
     ) -> Range<Int>? {
         let hop = max(1, sampleRate / 50) // 20 ms
         let energies = frameMeanSquares(samples: samples, sampleRate: sampleRate, frameMs: 20)
@@ -80,7 +80,9 @@ public enum AudioFrontEndMath {
         let floorEnergy = sorted[max(0, Int(Double(sorted.count - 1) * 0.10))]
         let peakEnergy = sorted.last ?? 0
         guard peakEnergy > 1e-8 else { return nil }
-        let threshold = max(floorEnergy * 4.0, peakEnergy * 0.01, 1e-7)
+        // Keep the threshold ~33 dB below peak (not -20 dB) so softer trailing
+        // words spoken after a loud plosive remain well above the cutoff.
+        let threshold = max(floorEnergy * 3.0, peakEnergy * 0.0005, 1e-7)
 
         guard let firstActive = energies.firstIndex(where: { $0 >= threshold }),
               let lastActive = energies.lastIndex(where: { $0 >= threshold }) else {

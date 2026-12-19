@@ -60,6 +60,36 @@ final class SystemAudioRecorderTests: XCTestCase {
         XCTAssertGreaterThan(recording.length, 0)
         XCTAssertNil(recorder.isRecording ? "still recording" : nil)
     }
+
+    func testStopCapturesTrailingAudioDuringPostReleaseGraceBeforeClosingMic() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let input = GatedMicrophoneInput()
+        let recorder = try SystemAudioRecorder(
+            url: url,
+            inputResolver: RecorderInputResolver(),
+            input: input,
+            stopTailGrace: .milliseconds(120)
+        ) { _ in }
+        defer { recorder.cancel() }
+
+        let prepared = await recorder.prepare()
+        XCTAssertTrue(prepared)
+        let started = await recorder.start(maximumDuration: 10)
+        XCTAssertTrue(started)
+
+        let buffersBeforeStop = await input.appendedBufferCount
+        let start = ContinuousClock.now
+        let outcome = await recorder.stop()
+        let elapsed = ContinuousClock.now - start
+        let buffersAfterStop = await input.appendedBufferCount
+
+        XCTAssertEqual(outcome, .finished)
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(100), "stop() should hold capture open briefly for trailing key-up words")
+        XCTAssertGreaterThan(buffersAfterStop, buffersBeforeStop, "Additional audio buffers must arrive during stopTailGrace")
+        let recording = try AVAudioFile(forReading: url)
+        XCTAssertGreaterThan(recording.length, 640)
+    }
 }
 
 @MainActor
@@ -79,6 +109,7 @@ private actor GatedMicrophoneInput: MicrophoneInputDriving {
     private var gateClose = false
     private var closeContinuation: CheckedContinuation<Void, Never>?
     private(set) var closeBegan = false
+    private(set) var appendedBufferCount = 0
 
     func open(deviceID: AudioDeviceID, sink: CapturedAudioSink) async throws {
         health.started()
@@ -91,9 +122,14 @@ private actor GatedMicrophoneInput: MicrophoneInputDriving {
             }
             while !Task.isCancelled {
                 sink.append(buffer)
+                incrementAppendedBufferCount()
                 do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
             }
         }
+    }
+
+    private func incrementAppendedBufferCount() {
+        appendedBufferCount += 1
     }
 
     func gateNextClose() { gateClose = true }

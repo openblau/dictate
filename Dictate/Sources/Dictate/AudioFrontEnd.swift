@@ -98,7 +98,7 @@ actor SpeechAudioFrontEnd {
         guard let bounds = AudioFrontEndMath.adaptiveSpeechBounds(
             samples: samples,
             sampleRate: sampleRate,
-            paddingSeconds: 0.25
+            paddingSeconds: 0.45
         ) else {
             return nil
         }

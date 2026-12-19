@@ -109,7 +109,7 @@ final class TranscriptionEngine: ObservableObject {
         accuracySettings: @escaping @MainActor () -> DictateAccuracySettings = { DictateAccuracyPreference.load() },
         applicationBundleIdentifier: String? = AppIdentity.bundleIdentifier,
         maximumDuration: TimeInterval = TranscriptionEngine.maximumRecordingDuration,
-        livePreviewInterval: TimeInterval = 0.1,
+        livePreviewInterval: TimeInterval = 0.05,
         performStartupCleanup: Bool = true,
         startupPresentation: Presentation? = nil
     ) {

@@ -344,6 +344,67 @@ struct TranscriptionDiagnostic: Equatable, Sendable {
     }
 }
 
+struct TranscriptTokenTiming: Equatable, Sendable {
+    let token: String
+    let tokenId: Int
+    let startTime: TimeInterval
+    let endTime: TimeInterval
+    let confidence: Float
+}
+
+struct TranscriptionMetadata: Equatable, Sendable {
+    let confidence: Float?
+    let tokenTimings: [TranscriptTokenTiming]
+    let appliedVocabularyTerms: [String]
+    let processingTime: TimeInterval?
+    let usedSecondPass: Bool
+
+    static let empty = TranscriptionMetadata(
+        confidence: nil,
+        tokenTimings: [],
+        appliedVocabularyTerms: [],
+        processingTime: nil,
+        usedSecondPass: false
+    )
+}
+
+struct TranscriptionPassResult: Equatable, Sendable {
+    let text: String
+    let metadata: TranscriptionMetadata
+}
+
+struct TranscriptionRequestOptions: Equatable, Sendable {
+    var settings: DictateAccuracySettings
+    var customWords: [CustomWord]
+    var isFinalPass: Bool
+
+    static let `default` = TranscriptionRequestOptions(
+        settings: .default,
+        customWords: [],
+        isFinalPass: true
+    )
+}
+
+enum DetailedTranscriptionOutcome: Equatable, Sendable {
+    case success(TranscriptionPassResult)
+    case noSpeech
+    case modelUnavailable(DictateDependencyPreflightFailure)
+    case invalidAudio(AudioValidationFailure)
+    case inferenceFailed(TranscriptionDiagnostic)
+    case cancelled
+
+    var simpleOutcome: TranscriptionOutcome {
+        switch self {
+        case let .success(result): .success(result.text)
+        case .noSpeech: .noSpeech
+        case let .modelUnavailable(failure): .modelUnavailable(failure)
+        case let .invalidAudio(failure): .invalidAudio(failure)
+        case let .inferenceFailed(diagnostic): .inferenceFailed(diagnostic)
+        case .cancelled: .cancelled
+        }
+    }
+}
+
 enum TranscriptionOutcome: Equatable, Sendable {
     case success(String)
     case noSpeech
@@ -359,11 +420,29 @@ protocol TranscriptionPreflighting: Sendable {
 
 protocol SpeechTranscribing: Sendable {
     func transcribe(audioURL: URL) async -> TranscriptionOutcome
+    func transcribeDetailed(audioURL: URL, options: TranscriptionRequestOptions) async -> DetailedTranscriptionOutcome
     func cancelActiveTranscriptions()
 }
 
 extension SpeechTranscribing {
     func cancelActiveTranscriptions() {}
+
+    func transcribeDetailed(audioURL: URL, options: TranscriptionRequestOptions) async -> DetailedTranscriptionOutcome {
+        switch await transcribe(audioURL: audioURL) {
+        case let .success(text):
+            .success(TranscriptionPassResult(text: text, metadata: .empty))
+        case .noSpeech:
+            .noSpeech
+        case let .modelUnavailable(failure):
+            .modelUnavailable(failure)
+        case let .invalidAudio(failure):
+            .invalidAudio(failure)
+        case let .inferenceFailed(diagnostic):
+            .inferenceFailed(diagnostic)
+        case .cancelled:
+            .cancelled
+        }
+    }
 }
 
 enum TranscriptOutputClassifier {

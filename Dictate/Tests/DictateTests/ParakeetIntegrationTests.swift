@@ -99,8 +99,8 @@ final class ParakeetIntegrationTests: XCTestCase {
         let phraseCount = words.components(separatedBy: "ask not").count - 1
         XCTAssertEqual(phraseCount, repetitions, "Every repeated passage must survive multi-window transcription: \(text)")
 
-        // Past 30 s the live preview locks earlier speech at a pause; the final
-        // transcript must still keep every passage.
+        // Past 30 s the full-window live preview locks earlier speech at a pause;
+        // the final transcript must still keep every passage.
         let (draft, windowed) = try await Self.windowedTranscription(of: extendedURL, transcriber: transcriber)
         guard case let .success(windowedText) = windowed else { return XCTFail("Expected a windowed final: \(windowed)") }
         print("Parakeet windowed text: \(windowedText)")
@@ -111,6 +111,83 @@ final class ParakeetIntegrationTests: XCTestCase {
             repetitions,
             "Locking at a pause must not drop or split a passage: \(windowedText)"
         )
+
+        // Default hybrid 4 s sliding-window mode streams live drafts immediately
+        // during short speech (< 3 s) AND across multi-chunk recordings, while
+        // finalizing the complete recording accurately.
+        try await Self.assertHybridLiveDraftsArriveDuringShortAndLongCapture(
+            fixture: fixture, transcriber: transcriber
+        )
+        let (streamedDraft, streamedFinal) = try await Self.slidingWindowTranscription(
+            of: extendedURL, transcriber: transcriber
+        )
+        XCTAssertTrue(streamedDraft.lowercased().contains("ask not"))
+        guard case let .success(streamedFinalText) = streamedFinal else {
+            return XCTFail("Expected a full-recording final after sliding-window drafts: \(streamedFinal)")
+        }
+        let finalWords = streamedFinalText.lowercased().split { !$0.isLetter }.map(String.init).joined(separator: " ")
+        XCTAssertEqual(finalWords.components(separatedBy: "ask not").count - 1, repetitions)
+    }
+
+    @MainActor
+    private static func assertHybridLiveDraftsArriveDuringShortAndLongCapture(
+        fixture: URL,
+        transcriber: ParakeetTranscriber
+    ) async throws {
+        let store = try TemporaryRecordingFileStore()
+        defer { try? store.cleanupInstance() }
+        let recordingURL = try store.allocateRecordingURL()
+        let source = try AVAudioFile(forReading: fixture)
+        let sink = try CapturedAudioSink(file: AVAudioFile(forWriting: recordingURL, settings: source.fileFormat.settings))
+        XCTAssertTrue(sink.beginCapturing())
+        defer { _ = sink.close() }
+
+        let preview = LiveTranscriptionPreview(
+            recordingFileStore: store,
+            recordingSnapshotter: ActiveWAVRecordingSnapshotter(),
+            transcriber: transcriber
+        )
+        defer { preview.cleanup() }
+
+        @MainActor
+        final class ProgressState {
+            var secondsWritten = 0.0
+            var drafts: [(secondsWritten: Double, text: String)] = []
+        }
+        let progress = ProgressState()
+        preview.start(recordingURL: recordingURL, minimumInterval: 0.05) { text in
+            progress.drafts.append((progress.secondsWritten, text))
+        }
+
+        let stepFrames: AVAudioFrameCount = 3_200 // 0.2 s per step
+        let sampleRate = source.processingFormat.sampleRate
+        while source.framePosition < source.length {
+            let remaining = AVAudioFrameCount(min(Int64(stepFrames), source.length - source.framePosition))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: remaining))
+            try source.read(into: buffer, frameCount: remaining)
+            sink.append(buffer)
+            progress.secondsWritten += Double(buffer.frameLength) / sampleRate
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        await preview.stop()?.value
+
+        let drafts = progress.drafts
+        print("Parakeet hybrid live drafts (\(drafts.count) updates): \(drafts.map { String(format: "%.1fs", $0.secondsWritten) })")
+        print("Parakeet hybrid final live draft: \(drafts.last?.text ?? "")")
+        let firstDraft = try XCTUnwrap(drafts.first, "Expected live drafts to appear while audio is still recording")
+        XCTAssertLessThan(
+            firstDraft.secondsWritten, 3.0,
+            "Hybrid live overlay must appear during short speech (< 3 s), first arrived at \(firstDraft.secondsWritten)s"
+        )
+        XCTAssertGreaterThanOrEqual(
+            drafts.count, 4,
+            "Expected multiple progressive word-by-word updates across 11 s speech, got \(drafts.count)"
+        )
+        let lastDraft = try XCTUnwrap(drafts.last?.text.lowercased())
+        XCTAssertTrue(lastDraft.contains("fellow"), "Missing opening speech in hybrid draft: \(lastDraft)")
+        XCTAssertTrue(lastDraft.contains("ask not"), "Missing mid speech across 4 s lock in hybrid draft: \(lastDraft)")
+        XCTAssertTrue(lastDraft.contains("country"), "Missing trailing speech across 8 s lock in hybrid draft: \(lastDraft)")
     }
 
     @MainActor
@@ -124,9 +201,14 @@ final class ParakeetIntegrationTests: XCTestCase {
             recordingFileStore: store, recordingSnapshotter: ActiveWAVRecordingSnapshotter(), transcriber: transcriber
         )
         defer { preview.cleanup() }
+        var fullWindowSettings = DictateAccuracySettings.default
+        fullWindowSettings.liveDraftMode = .fullWindow
+        let draftOptions = TranscriptionRequestOptions(
+            settings: fullWindowSettings, customWords: [], isFinalPass: false
+        )
         let draftStart = ContinuousClock.now
         var drafts: [String] = []
-        preview.start(recordingURL: recordingURL, minimumInterval: 0.05) { drafts.append($0) }
+        preview.start(recordingURL: recordingURL, minimumInterval: 0.05, options: draftOptions) { drafts.append($0) }
         for _ in 0..<1_000 where drafts.isEmpty {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -136,6 +218,28 @@ final class ParakeetIntegrationTests: XCTestCase {
         let finalStart = ContinuousClock.now
         let final = await preview.finalTranscription(recordingURL: recordingURL)
         print("Parakeet windowed final: \(ContinuousClock.now - finalStart)")
+        return (draft, final)
+    }
+
+    @MainActor
+    private static func slidingWindowTranscription(
+        of recordingURL: URL,
+        transcriber: ParakeetTranscriber
+    ) async throws -> (draft: String, final: TranscriptionOutcome) {
+        let store = try TemporaryRecordingFileStore()
+        defer { try? store.cleanupInstance() }
+        let preview = LiveTranscriptionPreview(
+            recordingFileStore: store, recordingSnapshotter: ActiveWAVRecordingSnapshotter(), transcriber: transcriber
+        )
+        defer { preview.cleanup() }
+        var drafts: [String] = []
+        preview.start(recordingURL: recordingURL, minimumInterval: 0.05) { drafts.append($0) }
+        for _ in 0..<1_000 where drafts.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await preview.stop()?.value
+        let draft = try XCTUnwrap(drafts.last, "Expected a 4 s sliding-window live draft")
+        let final = await preview.finalTranscription(recordingURL: recordingURL, options: .default).simpleOutcome
         return (draft, final)
     }
 }

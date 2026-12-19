@@ -34,6 +34,14 @@ packages:
     exactVersion: 0.18.3
 
 targets:
+  DictateSpeechCore:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Dictate/Sources/DictateSpeechCore
+    dependencies:
+      - package: FluidAudio
+
   Dictate:
     type: application
     platform: macOS
@@ -42,6 +50,7 @@ targets:
       - path: Dictate/Branding/Compiled
         buildPhase: resources
     dependencies:
+      - target: DictateSpeechCore
       - package: FluidAudio
     settings:
       base:
@@ -76,6 +85,7 @@ targets:
       - path: Dictate/Tests/DictateTests
     dependencies:
       - target: Dictate
+      - target: DictateSpeechCore
     settings:
       base:
         # The tests use `@testable import Dictate`.

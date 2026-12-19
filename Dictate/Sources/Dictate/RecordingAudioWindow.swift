@@ -1,3 +1,4 @@
+import Accelerate
 @preconcurrency import AVFoundation
 import Foundation
 
@@ -66,6 +67,38 @@ enum RecordingAudioWindow {
             (step * hop..<(step + 1) * hop).reduce(Float(0)) { $0 + samples[$1] * samples[$1] }
         }
         // Anything within twice the quietest step counts as the same pause.
+        let threshold = (energies.min() ?? 0) * 2 + Float(hop) * 1e-8
+        var bestRun = 0..<0
+        var runStart: Int?
+        for step in 0...steps {
+            if step < steps, energies[step] <= threshold {
+                if runStart == nil { runStart = step }
+            } else if let start = runStart {
+                if step - start > bestRun.count { bestRun = start..<step }
+                runStart = nil
+            }
+        }
+        let middleStep = (bestRun.lowerBound + bestRun.upperBound) / 2
+        return frames.lowerBound + middleStep * hop + hop / 2
+    }
+
+    /// In-memory equivalent of `quietestFrame(in:searching:)` avoiding disk I/O
+    /// and `AVAudioFile` opens when PCM samples are already loaded.
+    static func quietestFrame(in samples: [Float], sampleRate: Double, searching frames: Range<Int>) -> Int? {
+        guard frames.lowerBound >= 0, !frames.isEmpty, frames.upperBound <= samples.count else { return nil }
+        let hop = max(1, Int(sampleRate * 0.02))
+        let steps = frames.count / hop
+        guard steps > 0 else { return nil }
+
+        var energies = [Float](repeating: 0, count: steps)
+        samples.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            for step in 0..<steps {
+                var sum: Float = 0
+                vDSP_svesq(base.advanced(by: frames.lowerBound + step * hop), 1, &sum, vDSP_Length(hop))
+                energies[step] = sum
+            }
+        }
         let threshold = (energies.min() ?? 0) * 2 + Float(hop) * 1e-8
         var bestRun = 0..<0
         var runStart: Int?

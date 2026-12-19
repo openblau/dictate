@@ -42,7 +42,7 @@ final class LiveTranscriptionPreview {
     private var directWAVHeader: DirectPCM16WAVReader.Header?
     private var directSamples: [Float] = []
     private let draftChunkCache = SessionChunkCache()
-    /// Incremental `4 s` `SlidingWindowAsrManager` session for low-overhead live drafts.
+    /// Hybrid `4 s` sliding-window session with instant volatile-tail previews.
     private var streamingURL: URL?
     private var streamingHeader: DirectPCM16WAVReader.Header?
     private var streamingConsumedFrames = 0
@@ -197,7 +197,7 @@ final class LiveTranscriptionPreview {
                 return streamedDraft
             }
             if streamingHeader != nil, !streamingUnavailable {
-                // Valid 16 kHz PCM stream active; waiting for next 4 s chunk boundary.
+                // Valid 16 kHz PCM stream active; waiting for next hybrid draft update.
                 return nil
             }
         }

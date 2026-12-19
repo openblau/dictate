@@ -269,6 +269,158 @@ final class AccuracyPipelineTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(streamingFake.sessionCancelCount, 1)
     }
 
+    func testHybridSlidingWindowEmitsImmediateVolatileDraftsBeforeFirstChunkBoundary() async throws {
+        let vocab: [Int: String] = [
+            1: "\u{2581}Hello",
+            2: "\u{2581}world",
+            3: "\u{2581}today",
+        ]
+        // Emit tokens whose timestamps fall inside the decoded window.
+        let timeline: [(tokenId: Int, frame: Int)] = [
+            (1, 2), // 0.16 s
+            (2, 6), // 0.48 s
+            (3, 11), // 0.88 s
+        ]
+        let fakeDecoder = TimelineWindowDecoderFake(vocabulary: vocab, timeline: timeline)
+        let session = HybridSlidingWindowDraftSession(decoder: fakeDecoder)
+
+        let chunk100ms = [Float](repeating: 0.1, count: 1_600)
+        // 0.1 s and 0.2 s: below 0.3 s minimum initial audio.
+        let first = await session.append(samples: chunk100ms, sampleRate: 16_000)
+        XCTAssertNil(first)
+        let second = await session.append(samples: chunk100ms, sampleRate: 16_000)
+        XCTAssertNil(second)
+
+        // 0.3 s: immediate volatile draft arrives well before the 4.5 s chunk lock.
+        let third = await session.append(samples: chunk100ms, sampleRate: 16_000)
+        XCTAssertEqual(third, "Hello")
+
+        // 0.4 s: < 0.2 s step since 0.3 s -> skipped.
+        let fourth = await session.append(samples: chunk100ms, sampleRate: 16_000)
+        XCTAssertNil(fourth)
+
+        // 0.5 s: 0.2 s step since 0.3 s -> updates immediately with "Hello world".
+        let at500ms = await session.append(samples: chunk100ms, sampleRate: 16_000)
+        XCTAssertEqual(at500ms, "Hello world")
+
+        // 0.6 s: < 0.2 s step since 0.5 s -> skipped.
+        let at600ms = await session.append(samples: chunk100ms, sampleRate: 16_000)
+        XCTAssertNil(at600ms)
+
+        var latest = at500ms
+        for _ in 0..<6 {
+            if let draft = await session.append(samples: chunk100ms, sampleRate: 16_000) {
+                latest = draft
+            }
+        }
+        XCTAssertEqual(latest, "Hello world today")
+        XCTAssertGreaterThanOrEqual(fakeDecoder.recordedWindowSizes.count, 3)
+    }
+
+    func testHybridSlidingWindowCommitsAtWordBoundariesAndBoundsBufferAcrossLongSpeech() async throws {
+        let vocab: [Int: String] = [
+            1: "\u{2581}Ask",
+            2: "\u{2581}not",
+            3: "\u{2581}what",
+            4: "\u{2581}your",
+            5: "\u{2581}American",
+            6: "s",
+            7: "\u{2581}can",
+            8: "\u{2581}do",
+            9: ",",
+            10: "\u{2581}ask",
+            11: "\u{2581}today",
+        ]
+        // Include:
+        // - A split subword ("▁American" @ frame 49 + "s" @ frame 51) straddling the 4.0 s (frame 50) lock.
+        // - Punctuation ("," @ frame 101) straddling the 8.0 s (frame 100) lock.
+        // - A repeated word ("▁ask" / "▁not") far apart (> 8 s) that must NOT be falsely deduplicated.
+        let timeline: [(tokenId: Int, frame: Int)] = [
+            (1, 5), // 0.40 s: Ask
+            (2, 12), // 0.96 s: not
+            (3, 22), // 1.76 s: what
+            (4, 34), // 2.72 s: your
+            (5, 49), // 3.92 s: American
+            (6, 51), // 4.08 s: s (crosses 4.0 s = frame 50)
+            (7, 62), // 4.96 s: can
+            (8, 99), // 7.92 s: do
+            (9, 101), // 8.08 s: , (crosses 8.0 s = frame 100)
+            (10, 112), // 8.96 s: ask
+            (2, 118), // 9.44 s: not (repeated > 8 s later!)
+            (11, 130), // 10.40 s: today
+        ]
+        let fakeDecoder = TimelineWindowDecoderFake(
+            vocabulary: vocab,
+            timeline: timeline,
+            punctuationTokenIds: [9],
+            injectLeadingEdgeNoise: true
+        )
+        let session = HybridSlidingWindowDraftSession(decoder: fakeDecoder)
+
+        let step250ms = [Float](repeating: 0.1, count: 4_000)
+        var drafts: [String] = []
+        // Stream 12.0 s (48 ticks of 0.25 s).
+        for _ in 0..<48 {
+            if let draft = await session.append(samples: step250ms, sampleRate: 16_000) {
+                drafts.append(draft)
+            }
+        }
+
+        XCTAssertFalse(drafts.isEmpty)
+        XCTAssertEqual(drafts.last, "Ask not what your Americans can do, ask not today")
+        XCTAssertFalse(
+            drafts.contains { $0.contains("American s") },
+            "Word straddling 4 s boundary must never render split: \(drafts)"
+        )
+        XCTAssertTrue(
+            fakeDecoder.recordedWindowSizes.allSatisfy { $0 <= 104_000 },
+            "Every hybrid decode window must stay <= 6.5 s (104,000 samples)"
+        )
+        let buffered = await session.bufferedSampleCount
+        XCTAssertLessThanOrEqual(buffered, 104_000, "Old audio past left context must be evicted")
+    }
+
+    func testHybridOverlapAlignmentHandlesSilenceGapAndBoundaryRetokenization() {
+        let vocab: [Int: String] = [
+            1: "\u{2581}hello",
+            2: "\u{2581}world",
+            3: "\u{2581}count",
+            4: "ry",
+            5: "\u{2581}country",
+            6: "\u{2581}can",
+            7: ",",
+        ]
+        let punct: Set<Int> = [7]
+
+        // Stage 2: last committed word ("▁country"@47) re-tokenized as ("▁count"@46, "ry"@48) in next window.
+        let retokDrop = HybridSlidingWindowDraftSession.overlapDropCount(
+            committed: SlidingWindowDecodeOutput(tokenIds: [1, 2, 5], timestamps: [35, 41, 47]),
+            window: SlidingWindowDecodeOutput(tokenIds: [1, 2, 3, 4, 6], timestamps: [35, 41, 46, 48, 54]),
+            vocabulary: vocab,
+            punctuationTokenIds: punct
+        )
+        XCTAssertEqual(retokDrop, 4, "Should skip re-tokenized seam word and start cleanly at 'can'")
+
+        // Stage 3: > 2 s silence gap across boundary (committed ends at frame 15, window begins at frame 62).
+        let silenceDrop = HybridSlidingWindowDraftSession.overlapDropCount(
+            committed: SlidingWindowDecodeOutput(tokenIds: [1, 2], timestamps: [8, 15]),
+            window: SlidingWindowDecodeOutput(tokenIds: [6], timestamps: [62]),
+            vocabulary: vocab,
+            punctuationTokenIds: punct
+        )
+        XCTAssertEqual(silenceDrop, 0, "Speech after a long silence gap must not be dropped")
+
+        // Word-boundary split walks back over subword continuation crossing centerEndFrame = 50.
+        let commitCount = HybridSlidingWindowDraftSession.wordBoundaryCommitCount(
+            tokens: [1, 2, 3, 4, 6],
+            timestamps: [10, 20, 48, 51, 55],
+            centerEndFrame: 50,
+            vocabulary: vocab,
+            punctuationTokenIds: punct
+        )
+        XCTAssertEqual(commitCount, 2, "Should commit up through 'world' and leave split 'country' volatile")
+    }
+
     private func writeTone(to url: URL, seconds: Double, silences: [Range<Double>]) throws {
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -345,5 +497,52 @@ private actor FakeStreamingSession: StreamingDraftSession {
 
     func cancel() async {
         onCancel()
+    }
+}
+
+private final class TimelineWindowDecoderFake: SlidingWindowChunkDecoding, @unchecked Sendable {
+    let vocabulary: [Int: String]
+    let unknownTokenIds: Set<Int> = []
+    let punctuationTokenIds: Set<Int>
+
+    private let timeline: [(tokenId: Int, frame: Int)]
+    private let injectLeadingEdgeNoise: Bool
+    private let lock = NSLock()
+    private var windowSizes: [Int] = []
+
+    var recordedWindowSizes: [Int] { lock.withLock { windowSizes } }
+
+    init(
+        vocabulary: [Int: String],
+        timeline: [(tokenId: Int, frame: Int)],
+        punctuationTokenIds: Set<Int> = [],
+        injectLeadingEdgeNoise: Bool = false
+    ) {
+        self.vocabulary = vocabulary
+        self.timeline = timeline
+        self.punctuationTokenIds = punctuationTokenIds
+        self.injectLeadingEdgeNoise = injectLeadingEdgeNoise
+    }
+
+    func decodeWindow(
+        samples: [Float],
+        isLastChunk: Bool,
+        globalFrameOffset: Int
+    ) async throws -> SlidingWindowDecodeOutput {
+        _ = isLastChunk
+        lock.withLock { windowSizes.append(samples.count) }
+        let endFrame = globalFrameOffset + (samples.count / 1_280)
+        var tokenIds: [Int] = []
+        var timestamps: [Int] = []
+        if injectLeadingEdgeNoise, globalFrameOffset > 0 {
+            // Simulate edge jitter at the very start of the 2 s left context window.
+            tokenIds.append(999)
+            timestamps.append(globalFrameOffset)
+        }
+        for entry in timeline where entry.frame >= globalFrameOffset && entry.frame <= endFrame {
+            tokenIds.append(entry.tokenId)
+            timestamps.append(entry.frame)
+        }
+        return SlidingWindowDecodeOutput(tokenIds: tokenIds, timestamps: timestamps)
     }
 }

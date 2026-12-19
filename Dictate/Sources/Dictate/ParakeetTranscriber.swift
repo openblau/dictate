@@ -341,14 +341,20 @@ private actor FluidAudioParakeetRecognizer: ParakeetRecognizing {
 
     func makeStreamingDraftSession(options: TranscriptionRequestOptions) async throws -> (any StreamingDraftSession)? {
         guard let models else { throw ASRError.notInitialized }
-        let config = FluidAudioSlidingWindowDraftSession.makeConfig(
-            language: options.settings.languageHint.fluidLanguage
-        )
-        let manager = SlidingWindowAsrManager(config: config)
-        try await manager.loadModels(models)
-        let session = FluidAudioSlidingWindowDraftSession(manager: manager, config: config)
-        try await session.start()
-        return session
+        let language = options.settings.languageHint.fluidLanguage
+        let decoder: any SlidingWindowChunkDecoding
+        if let nativeTdt, language == nil {
+            decoder = NativeSlidingWindowChunkDecoder(decoder: nativeTdt, models: models)
+        } else {
+            let asrConfig = makeASRConfig(for: options.settings)
+            let activeManager = ensureManager(for: options.settings, asrConfig: asrConfig, models: models)
+            decoder = AsrManagerSlidingWindowChunkDecoder(
+                manager: activeManager,
+                models: models,
+                language: language
+            )
+        }
+        return HybridSlidingWindowDraftSession(decoder: decoder)
     }
 
     func transcribeDetailed(

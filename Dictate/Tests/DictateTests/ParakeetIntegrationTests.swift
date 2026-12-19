@@ -112,8 +112,12 @@ final class ParakeetIntegrationTests: XCTestCase {
             "Locking at a pause must not drop or split a passage: \(windowedText)"
         )
 
-        // Default 4 s sliding-window mode streams live drafts and finalizes the
-        // complete recording accurately.
+        // Default hybrid 4 s sliding-window mode streams live drafts immediately
+        // during short speech (< 3 s) AND across multi-chunk recordings, while
+        // finalizing the complete recording accurately.
+        try await Self.assertHybridLiveDraftsArriveDuringShortAndLongCapture(
+            fixture: fixture, transcriber: transcriber
+        )
         let (streamedDraft, streamedFinal) = try await Self.slidingWindowTranscription(
             of: extendedURL, transcriber: transcriber
         )
@@ -123,6 +127,67 @@ final class ParakeetIntegrationTests: XCTestCase {
         }
         let finalWords = streamedFinalText.lowercased().split { !$0.isLetter }.map(String.init).joined(separator: " ")
         XCTAssertEqual(finalWords.components(separatedBy: "ask not").count - 1, repetitions)
+    }
+
+    @MainActor
+    private static func assertHybridLiveDraftsArriveDuringShortAndLongCapture(
+        fixture: URL,
+        transcriber: ParakeetTranscriber
+    ) async throws {
+        let store = try TemporaryRecordingFileStore()
+        defer { try? store.cleanupInstance() }
+        let recordingURL = try store.allocateRecordingURL()
+        let source = try AVAudioFile(forReading: fixture)
+        let sink = try CapturedAudioSink(file: AVAudioFile(forWriting: recordingURL, settings: source.fileFormat.settings))
+        XCTAssertTrue(sink.beginCapturing())
+        defer { _ = sink.close() }
+
+        let preview = LiveTranscriptionPreview(
+            recordingFileStore: store,
+            recordingSnapshotter: ActiveWAVRecordingSnapshotter(),
+            transcriber: transcriber
+        )
+        defer { preview.cleanup() }
+
+        @MainActor
+        final class ProgressState {
+            var secondsWritten = 0.0
+            var drafts: [(secondsWritten: Double, text: String)] = []
+        }
+        let progress = ProgressState()
+        preview.start(recordingURL: recordingURL, minimumInterval: 0.05) { text in
+            progress.drafts.append((progress.secondsWritten, text))
+        }
+
+        let stepFrames: AVAudioFrameCount = 3_200 // 0.2 s per step
+        let sampleRate = source.processingFormat.sampleRate
+        while source.framePosition < source.length {
+            let remaining = AVAudioFrameCount(min(Int64(stepFrames), source.length - source.framePosition))
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: remaining))
+            try source.read(into: buffer, frameCount: remaining)
+            sink.append(buffer)
+            progress.secondsWritten += Double(buffer.frameLength) / sampleRate
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        await preview.stop()?.value
+
+        let drafts = progress.drafts
+        print("Parakeet hybrid live drafts (\(drafts.count) updates): \(drafts.map { String(format: "%.1fs", $0.secondsWritten) })")
+        print("Parakeet hybrid final live draft: \(drafts.last?.text ?? "")")
+        let firstDraft = try XCTUnwrap(drafts.first, "Expected live drafts to appear while audio is still recording")
+        XCTAssertLessThan(
+            firstDraft.secondsWritten, 3.0,
+            "Hybrid live overlay must appear during short speech (< 3 s), first arrived at \(firstDraft.secondsWritten)s"
+        )
+        XCTAssertGreaterThanOrEqual(
+            drafts.count, 4,
+            "Expected multiple progressive word-by-word updates across 11 s speech, got \(drafts.count)"
+        )
+        let lastDraft = try XCTUnwrap(drafts.last?.text.lowercased())
+        XCTAssertTrue(lastDraft.contains("fellow"), "Missing opening speech in hybrid draft: \(lastDraft)")
+        XCTAssertTrue(lastDraft.contains("ask not"), "Missing mid speech across 4 s lock in hybrid draft: \(lastDraft)")
+        XCTAssertTrue(lastDraft.contains("country"), "Missing trailing speech across 8 s lock in hybrid draft: \(lastDraft)")
     }
 
     @MainActor

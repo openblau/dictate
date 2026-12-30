@@ -1,5 +1,4 @@
 import AppKit
-import DictateSpeechCore
 import SwiftUI
 
 struct AccuracyPreferencesView: View {
@@ -13,7 +12,7 @@ struct AccuracyPreferencesView: View {
                         Text("Accuracy & Models")
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                             .accessibilityAddTraits(.isHeader)
-                        Text("Base model: Parakeet Ultra 0.6B (offline, SHA-256 verified). Optional models load only when installed locally.")
+                        Text("Model: TelegramMessenger/TinyASR en-ru-uk INT4 (offline, SHA-256 verified) with Silero VAD, TinyLID, and TinyPar.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -24,8 +23,16 @@ struct AccuracyPreferencesView: View {
                     .controlSize(.regular)
                 }
 
-                card(title: "Two-Pass & Long-Form Finalization") {
-                    Picker("Live Draft Streaming", selection: $store.settings.liveDraftMode) {
+                card(title: "Recognition & Streaming") {
+                    Picker("Spoken Language", selection: $store.settings.languageHint) {
+                        ForEach(DictateLanguageHint.allCases) { language in
+                            Text(language.displayName).tag(language)
+                        }
+                    }
+
+                    Divider()
+
+                    Picker("Live Draft Mode", selection: $store.settings.liveDraftMode) {
                         ForEach(DictateLiveDraftMode.allCases) { mode in
                             Text(mode.displayName).tag(mode)
                         }
@@ -38,85 +45,38 @@ struct AccuracyPreferencesView: View {
                             Text(mode.displayName).tag(mode)
                         }
                     }
+                }
 
-                    Divider()
-
-                    Picker("Second-Pass Model", selection: $store.settings.secondPassModel) {
-                        ForEach(DictateSecondPassModel.allCases) { model in
-                            Text(model.displayName).tag(model)
+                card(title: "Decoding & Performance") {
+                    Picker("Beam Search Quality", selection: $store.settings.decodingBeam) {
+                        ForEach(DictateDecodingBeam.allCases) { beam in
+                            Text(beam.displayName).tag(beam)
                         }
                     }
 
-                    if let aux = store.settings.secondPassModel.auxiliaryModel {
-                        auxiliaryStatusRow(for: aux)
+                    Divider()
+
+                    Picker("Worker Threads", selection: $store.settings.threadCount) {
+                        ForEach(DictateThreadCount.allCases) { threads in
+                            Text(threads.displayName).tag(threads)
+                        }
                     }
                 }
 
-                card(title: "Decoding & Compute") {
-                    Picker("Language / Script Hint", selection: $store.settings.languageHint) {
-                        ForEach(DictateLanguageHint.allCases) { language in
-                            Text(language.displayName).tag(language)
-                        }
-                    }
-
-                    Divider()
-
-                    Picker("Encoder Compute Unit", selection: $store.settings.encoderComputeUnit) {
-                        ForEach(DictateEncoderComputeUnit.allCases) { unit in
-                            Text(unit.displayName).tag(unit)
-                        }
-                    }
-
-                    Divider()
-
-                    Picker("Long-Form Mel Context", selection: $store.settings.melChunkContext) {
-                        ForEach(DictateMelContextMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-
-                    Divider()
-
-                    Toggle("Dual-Decode Chunk Arbitration (Long Recordings)", isOn: $store.settings.dualDecodeArbitration)
-                    Toggle("Post-Merge Seam-Gap Repair", isOn: $store.settings.seamGapRepair)
-                }
-
-                card(title: "Voice Front End, Vocabulary & Formatting") {
-                    Toggle("CTC Acoustic Context-Biasing for Custom Words", isOn: $store.settings.enableContextBiasing)
-                    auxiliaryStatusRow(for: .ctc110m)
-
-                    Divider()
-
-                    Toggle("VAD Silence Trimming", isOn: $store.settings.enableVADTrimming)
-                    vadStatusRow
-
-                    Divider()
-
-                    Picker("Speech Enhancement (LocalVQE)", selection: $store.settings.speechEnhancement) {
-                        ForEach(DictateSpeechEnhancementMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    if store.settings.speechEnhancement != .off {
-                        HStack {
-                            Text("Observation Adding Dry Mix")
-                            Spacer()
-                            Slider(value: $store.settings.observationAddingDryMix, in: 0...0.6, step: 0.05)
-                                .frame(width: 150)
-                            Text("\(Int((store.settings.observationAddingDryMix * 100).rounded()))%")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .frame(width: 38, alignment: .trailing)
-                        }
-                        auxiliaryStatusRow(for: .localVQE)
-                    }
-
-                    Divider()
-
-                    Toggle("Inverse Text Normalization (WFST ITN)", isOn: $store.settings.enableITN)
-                    Text("Converts spoken numbers, dates, and currency into written form while preserving code identifiers, flags, and paths. Off by default.")
+                card(title: "Vocabulary & Formatting") {
+                    Toggle("Built-in BPE Context Biasing for Custom Words", isOn: $store.settings.enableContextBiasing)
+                    Text("Uses TinyASR’s built-in Aho-Corasick BPE shallow fusion to boost rare names and technical terms from Custom Words.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    Divider()
+
+                    Toggle("Automatic Paragraph Formatting (TinyPar)", isOn: $store.settings.enableParagraphFormatting)
+                    Text(
+                        "Inserts paragraph breaks in long dictations (>300 characters). Off by default so Enter keystrokes never submit single-line chat fields unexpectedly."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
 
                 Text("Changes save automatically and apply to your next recording.")
@@ -126,7 +86,7 @@ struct AccuracyPreferencesView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 18)
         }
-        .frame(minWidth: 560, minHeight: 520)
+        .frame(minWidth: 560, minHeight: 460)
         .background {
             LinearGradient(
                 colors: [.indigo.opacity(0.14), .clear, .teal.opacity(0.08)],
@@ -135,54 +95,6 @@ struct AccuracyPreferencesView: View {
             )
             .ignoresSafeArea()
         }
-    }
-
-    private var vadStatusRow: some View {
-        let hasSilero = LocalModelCatalog.isInstalled(.sileroVAD)
-        return HStack(spacing: 8) {
-            Image(systemName: hasSilero ? "checkmark.circle.fill" : "waveform.path.ecg")
-                .foregroundStyle(hasSilero ? .green : .secondary)
-            Text(
-                hasSilero
-                    ? "Local Silero VAD active"
-                    : "Using adaptive energy VAD (optional Silero VAD not installed)"
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            Spacer()
-            if !hasSilero {
-                copyInstallButton(command: LocalAuxiliaryModel.sileroVAD.installHintCommand)
-            }
-        }
-    }
-
-    private func auxiliaryStatusRow(for model: LocalAuxiliaryModel) -> some View {
-        let installed = LocalModelCatalog.isInstalled(model)
-        return HStack(spacing: 8) {
-            Image(systemName: installed ? "checkmark.circle.fill" : "exclamationmark.circle")
-                .foregroundStyle(installed ? .green : .orange)
-            Text(
-                installed
-                    ? "\(model.displayName) installed locally"
-                    : "\(model.displayName) not installed locally — falls back automatically"
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            Spacer()
-            if !installed {
-                copyInstallButton(command: model.installHintCommand)
-            }
-        }
-    }
-
-    private func copyInstallButton(command: String) -> some View {
-        Button("Copy Install Command") {
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.setString(command, forType: .string)
-        }
-        .buttonStyle(.link)
-        .font(.caption)
     }
 
     private func card(title: String, @ViewBuilder content: () -> some View) -> some View {
@@ -218,7 +130,7 @@ final class AccuracyPreferencesWindowController {
             window.titlebarAppearsTransparent = true
             window.styleMask.insert(.fullSizeContentView)
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 620, height: 600))
+            window.setContentSize(NSSize(width: 620, height: 520))
             window.center()
             self.window = window
         }

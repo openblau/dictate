@@ -40,20 +40,22 @@ let package = Package(
         .executable(name: "dictate-bench", targets: ["DictateBench"]),
         .library(name: "DictateSpeechCore", targets: ["DictateSpeechCore"]),
     ],
-    dependencies: [
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.3"),
-    ],
+    dependencies: [],
     targets: [
+        .binaryTarget(
+            name: "CTinyASR",
+            path: "Vendor/TinyASR.xcframework"
+        ),
         .target(
             name: "DictateSpeechCore",
-            dependencies: [.product(name: "FluidAudio", package: "FluidAudio")],
+            dependencies: [.target(name: "CTinyASR")],
             path: "Sources/DictateSpeechCore"
         ),
         .executableTarget(
             name: executableName,
             dependencies: [
                 .target(name: "DictateSpeechCore"),
-                .product(name: "FluidAudio", package: "FluidAudio"),
+                .target(name: "CTinyASR"),
             ],
             path: "Sources/Dictate",
             resources: [.process("Resources")]
@@ -62,7 +64,7 @@ let package = Package(
             name: "DictateBench",
             dependencies: [
                 .target(name: "DictateSpeechCore"),
-                .product(name: "FluidAudio", package: "FluidAudio"),
+                .target(name: "CTinyASR"),
             ],
             path: "Sources/DictateBench"
         ),

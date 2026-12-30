@@ -15,8 +15,7 @@ extension TranscriptionEngine {
             )
         }
 
-        ParakeetTranscriber.configureRuntime()
-        let transcriber = ParakeetTranscriber()
+        let transcriber = TinyASRTranscriber()
         self.init(
             permissionProvider: SystemMicrophonePermissionProvider(),
             recorderFactory: SystemAudioRecorderFactory(inputResolver: inputSelection),

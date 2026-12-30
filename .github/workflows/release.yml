@@ -45,19 +45,24 @@ jobs:
           test -n "$xcode_version"
           echo "DICTATE_XCODE_VERSION=$xcode_version" >> "$GITHUB_ENV"
 
-      - name: Restore explicit SwiftPM cache
+      - name: Restore explicit SwiftPM and TinyASR caches
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: Dictate/.build
-          key: dictate-v2-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-${{ hashFiles('Dictate/Package.swift', 'Dictate/Package.resolved') }}
+          path: |
+            Dictate/.build
+            Dictate/Vendor
+          key: dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-${{ hashFiles('Dictate/Package.swift', 'dependencies.env') }}
           restore-keys: |
-            dictate-v2-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-
+            dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-
+
+      - name: Build pinned Universal TinyASR native library
+        run: ./scripts/build-tinyasr.sh
 
       - name: Restore digest-keyed model cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: models
-          key: dictate-model-v1-${{ hashFiles('Dictate/Sources/Dictate/Resources/parakeet-model.json') }}
+          key: dictate-tinyasr-model-v1-${{ hashFiles('Dictate/Sources/Dictate/Resources/tinyasr-model.json') }}
 
       - name: Install or verify the pinned production model
         run: ./scripts/dependency-tool.sh install-model
@@ -131,8 +136,8 @@ jobs:
           zip_name="$DICTATE_BUNDLE_NAME-$version.zip"
           release_preamble="$(printf '%s\n\n%s\n\n%s' \
             "This release is a notarized Universal 2 build for Apple Silicon and Intel Macs running macOS $DICTATE_MINIMUM_SYSTEM_VERSION or newer." \
-            "Pinned Parakeet model: $MODEL_REPOSITORY@$MODEL_REVISION; file digests are in the reviewed model manifest." \
-            "Built-in transcription backend: FluidAudio $BACKEND_VERSION.")"
+            "Pinned TinyASR model: $MODEL_REPOSITORY@$MODEL_REVISION; file digests are in the reviewed model manifest." \
+            "Built-in transcription backend: TinyASR $BACKEND_VERSION ($BACKEND_REPOSITORY@$BACKEND_REVISION).")"
           ./release.sh verify-source
           gh release create "$GITHUB_REF_NAME" \
             "dist/$zip_name" \

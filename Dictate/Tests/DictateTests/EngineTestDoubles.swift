@@ -534,7 +534,7 @@ final class EngineDeliveryFake: TextDelivering {
 enum EngineFixtures {
     static let readyPreflightResult: DictateDependencyPreflightResult = .ready(
         DictateDependencyPreflight(model: ResolvedDependencyPath(
-            url: URL(fileURLWithPath: "/fixture/parakeet-models"), source: .bundled
+            url: URL(fileURLWithPath: "/fixture/tinyasr-models"), source: .bundled
         ))
     )
 }

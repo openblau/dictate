@@ -109,6 +109,7 @@ else
 fi
 
 cd "$REPOSITORY_ROOT"
+"$REPOSITORY_ROOT/scripts/build-tinyasr.sh"
 xcodegen generate --spec project.yml --project .
 
 echo

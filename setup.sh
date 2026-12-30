@@ -18,7 +18,11 @@ if [[ -n "${DICTATE_MODEL_MANIFEST:-}" && "$DICTATE_MODEL_MANIFEST" != "$MODEL_M
     exit 1
 fi
 export DICTATE_MODEL_MANIFEST="$MODEL_MANIFEST"
-echo "==> Installing the pinned Parakeet Ultra models..."
+
+echo "==> Building pinned TinyASR native library..."
+"$REPOSITORY_ROOT/scripts/build-tinyasr.sh"
+
+echo "==> Installing the pinned TinyASR models..."
 MODEL_PATH="${DICTATE_MODEL_PATH:-$REPOSITORY_ROOT/models/$MODEL_DIRECTORY_NAME}"
 "$DEPENDENCY_TOOL" install-model "$MODEL_PATH"
 
@@ -57,7 +61,7 @@ echo ""
 echo "Build and deploy the app with bun dictate, or build a local bundle with ./bundle.sh."
 echo ""
 echo "Resolved dependencies:"
-echo "   backend:     FluidAudio $BACKEND_VERSION (built into Dictate)"
+echo "   backend:     TinyASR $BACKEND_VERSION ($BACKEND_REPOSITORY@$BACKEND_REVISION)"
 echo "   model:       $MODEL_PATH"
 echo ""
 echo "NOTE: You'll need to grant Accessibility permissions in"

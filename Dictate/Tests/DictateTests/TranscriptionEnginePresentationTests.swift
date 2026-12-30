@@ -8,14 +8,14 @@ final class TranscriptionEnginePresentationTests: XCTestCase {
         let failures: [DictateDependencyPreflightFailure] = [
             .missingModel(searchedPaths: []),
             .invalidModel(path: "/fixture", reason: "incomplete"),
-            .modelLoadFailed(TranscriptionDiagnostic(domain: "CoreML", code: 1)),
+            .modelLoadFailed(TranscriptionDiagnostic(domain: "TinyASR", code: 1)),
         ]
         for failure in failures {
             let presentation = TranscriptionEngine.presentation(for: failure)
             XCTAssertEqual(presentation.state, .failed)
             XCTAssertEqual(presentation.modelRecovery, .setup)
             XCTAssertEqual(presentation.modelRecovery?.command, "./setup.sh")
-            XCTAssertTrue(presentation.statusText.contains("Parakeet"))
+            XCTAssertTrue(presentation.statusText.contains("TinyASR"))
         }
     }
 
@@ -23,7 +23,7 @@ final class TranscriptionEnginePresentationTests: XCTestCase {
         let failures: [TranscriptionOutcome] = [
             .modelUnavailable(.missingModel(searchedPaths: [])),
             .invalidAudio(.empty),
-            .inferenceFailed(TranscriptionDiagnostic(domain: "CoreML", code: 1)),
+            .inferenceFailed(TranscriptionDiagnostic(domain: "TinyASR", code: 1)),
             .cancelled,
         ]
         XCTAssertTrue(TranscriptionEngine.presentation(for: .noSpeech).statusText.contains("No speech detected"))
@@ -31,13 +31,6 @@ final class TranscriptionEnginePresentationTests: XCTestCase {
             XCTAssertEqual(TranscriptionEngine.presentation(for: failure).state, .failed)
             XCTAssertFalse(TranscriptionEngine.presentation(for: failure).statusText.contains("No speech detected"))
         }
-    }
-
-    func testUnsupportedHardwareExplainsRequirementWithoutOfferingModelSetup() {
-        let presentation = TranscriptionEngine.presentation(for: DictateDependencyPreflightFailure.unsupportedHardware)
-        XCTAssertEqual(presentation.state, .failed)
-        XCTAssertNil(presentation.modelRecovery)
-        XCTAssertTrue(presentation.statusText.contains("Apple Silicon"))
     }
 
     func testEveryDeliveryOutcomeMapsFinalResultRatherThanScheduledWork() {

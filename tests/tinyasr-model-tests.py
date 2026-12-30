@@ -1,34 +1,45 @@
 #!/usr/bin/env python3
+import gzip
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
-import tempfile
-import subprocess
 import plistlib
 import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("model_tool", ROOT / "scripts/parakeet-model.py")
+spec = importlib.util.spec_from_file_location("model_tool", ROOT / "scripts/tinyasr-model.py")
 model_tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(model_tool)
 
 
-class ParakeetModelTests(unittest.TestCase):
+class TinyASRModelTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
         self.destination = self.root / "model"
-        self.payload = b"pinned model contents"
+        self.payload = b"pinned tinyasr model contents"
+        self.gz_payload = gzip.compress(self.payload, mtime=0)
         self.manifest = {
-            "repository": "fixture/parakeet",
+            "repository": "fixture/tinyasr",
             "revision": "a" * 40,
-            "directory": "parakeet-ultra-coreml",
-            "files": [{"path": "Encoder.mlmodelc/weights/weight.bin", "size": len(self.payload),
-                       "sha256": hashlib.sha256(self.payload).hexdigest()}],
+            "directory": "tinyasr-en-ru-uk",
+            "tinyasrVersion": "0.1.0-fixture",
+            "files": [
+                {
+                    "path": "en-ru-uk.tzf",
+                    "sourcePath": "models/en-ru-uk.tzf.gz",
+                    "compressedSize": len(self.gz_payload),
+                    "compressedSha256": hashlib.sha256(self.gz_payload).hexdigest(),
+                    "size": len(self.payload),
+                    "sha256": hashlib.sha256(self.payload).hexdigest(),
+                }
+            ],
         }
 
     def tearDown(self):
@@ -58,13 +69,15 @@ class ParakeetModelTests(unittest.TestCase):
         self.download(self.destination, self.manifest, self.manifest["files"][0])
         path = self.destination / self.manifest["files"][0]["path"]
         path.write_bytes(b"old cache")
+
         def corrupt(staging, manifest, item):
             self.download(staging, manifest, item)
             (Path(staging) / item["path"]).write_bytes(b"x" * len(self.payload))
+
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             model_tool.install(self.destination, self.manifest, downloader=corrupt)
         self.assertEqual(path.read_bytes(), b"old cache")
-        self.assertEqual(list(self.root.glob(".parakeet-download-*")), [])
+        self.assertEqual(list(self.root.glob(".tinyasr-download-*")), [])
 
     def test_path_traversal_mutable_revisions_and_duplicate_files_are_rejected(self):
         manifest_path = self.root / "manifest.json"
@@ -72,6 +85,7 @@ class ParakeetModelTests(unittest.TestCase):
             {"revision": "main"},
             {"directory": "../model"},
             {"files": [dict(self.manifest["files"][0], path="../outside")]},
+            {"files": [dict(self.manifest["files"][0], sourcePath="../outside.gz")]},
             {"files": self.manifest["files"] * 2},
         ]:
             manifest_path.write_text(json.dumps(dict(self.manifest, **change)))
@@ -88,21 +102,26 @@ class ParakeetModelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsafe"):
             model_tool.verify(self.destination, self.manifest)
 
-    def test_download_uses_immutable_revision_and_checks_exact_bytes(self):
+    def test_download_uses_immutable_revision_decompresses_gzip_and_checks_exact_bytes(self):
         item = self.manifest["files"][0]
         with patch.object(model_tool.urllib.request, "urlopen") as request:
             response = request.return_value.__enter__.return_value
-            response.read.side_effect = [self.payload, b""]
+            response.read.side_effect = [self.gz_payload, b""]
             model_tool.download_file(self.destination, self.manifest, item)
             url = request.call_args.args[0].full_url
-            self.assertIn("/resolve/" + self.manifest["revision"] + "/", url)
+            self.assertIn("/resolve/" + self.manifest["revision"] + "/models/en-ru-uk.tzf.gz", url)
             model_tool.verify(self.destination, self.manifest)
+            self.assertEqual((self.destination / item["path"]).read_bytes(), self.payload)
 
     def test_canonical_shell_metadata_matches_reviewed_resource_manifest(self):
         manifest = model_tool.load_manifest(model_tool.CANONICAL_MANIFEST)
         metadata = (ROOT / "dependencies.env").read_text()
-        for key, value in [("MODEL_REPOSITORY", manifest["repository"]), ("MODEL_REVISION", manifest["revision"]),
-                           ("MODEL_DIRECTORY_NAME", manifest["directory"]), ("BACKEND_VERSION", manifest["fluidAudioVersion"])]:
+        for key, value in [
+            ("MODEL_REPOSITORY", manifest["repository"]),
+            ("MODEL_REVISION", manifest["revision"]),
+            ("MODEL_DIRECTORY_NAME", manifest["directory"]),
+            ("BACKEND_VERSION", manifest["tinyasrVersion"]),
+        ]:
             self.assertIn(f"{key}='{value}'", metadata)
 
 
@@ -124,8 +143,11 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assert_failure("setup.sh", {"DICTATE_MODEL_MANIFEST": fake}, "does not accept a model manifest override")
         self.assert_failure("setup.sh", {"DICTATE_DEPENDENCY_MANIFEST": fake}, "does not accept a dependency manifest override")
         self.assert_failure("release.sh", {"DICTATE_MODEL_MANIFEST": fake}, "does not accept a model manifest override")
-        self.assert_failure("bundle.sh", {"DICTATE_SIGNING_MODE": "developer-id", "DICTATE_MODEL_MANIFEST": fake},
-                            "does not accept a model manifest override")
+        self.assert_failure(
+            "bundle.sh",
+            {"DICTATE_SIGNING_MODE": "developer-id", "DICTATE_MODEL_MANIFEST": fake},
+            "does not accept a model manifest override",
+        )
         for script in ["bundle.sh", "release.sh", "scripts/verify-bundle.sh"]:
             self.assert_failure(script, {"DICTATE_VERSION_FILE": fake}, "does not accept a VERSION file override")
 
@@ -133,8 +155,11 @@ class ReleaseMetadataTests(unittest.TestCase):
         marker = self.root / "executed"
         manifest = self.root / "external.env"
         manifest.write_text(f"touch '{marker}'\n")
-        self.assert_failure("bundle.sh", {"DICTATE_SIGNING_MODE": "developer-id", "DICTATE_DEPENDENCY_MANIFEST": str(manifest)},
-                            "does not accept a dependency manifest override")
+        self.assert_failure(
+            "bundle.sh",
+            {"DICTATE_SIGNING_MODE": "developer-id", "DICTATE_DEPENDENCY_MANIFEST": str(manifest)},
+            "does not accept a dependency manifest override",
+        )
         self.assertFalse(marker.exists())
 
     def test_metadata_export_and_package_follow_the_canonical_plist(self):
@@ -148,7 +173,10 @@ class ReleaseMetadataTests(unittest.TestCase):
         shutil.copy(ROOT / "Dictate/Package.swift", package)
         shutil.copy(ROOT / "scripts/export-canonical-metadata.sh", scripts)
         (package / "Sources/Dictate/Resources").mkdir(parents=True)
+        (package / "Sources/DictateSpeechCore").mkdir(parents=True)
+        (package / "Sources/DictateBench").mkdir(parents=True)
         (package / "Tests/DictateTests").mkdir(parents=True)
+        (package / "Vendor/TinyASR.xcframework").mkdir(parents=True)
         (package / "Sources/Dictate/main.swift").write_text("print(42)\n")
         output = self.root / "metadata.env"
         result = subprocess.run([str(scripts / "export-canonical-metadata.sh"), str(output)], capture_output=True, text=True)
@@ -164,15 +192,24 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(resolved["products"][0]["name"], "EchoFixtureExecutable")
         self.assertEqual(resolved["platforms"][0]["version"], "15.0")
 
-    def test_immutable_release_source_includes_model_manifest_and_package_lock(self):
-        files = ["release.sh", "scripts/read-version.sh", "VERSION", "dependencies.env", "Dictate/Info.plist",
-                 "Dictate/Dictate.entitlements", "Dictate/Package.resolved", "Dictate/Sources/Dictate/Resources/parakeet-model.json"]
+    def test_immutable_release_source_includes_model_manifest_and_dependency_contract(self):
+        files = [
+            "release.sh",
+            "scripts/read-version.sh",
+            "VERSION",
+            "dependencies.env",
+            "Dictate/Info.plist",
+            "Dictate/Dictate.entitlements",
+            "Dictate/Sources/Dictate/Resources/tinyasr-model.json",
+        ]
         for name in files:
             destination = self.root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, destination)
+
         def git(*args):
             return subprocess.check_output(["git", "-C", str(self.root), *args], text=True).strip()
+
         git("init", "--quiet")
         git("add", ".")
         git("-c", "user.name=Dictate Fixture", "-c", "user.email=fixture@localhost", "commit", "--quiet", "-m", "fixture")
@@ -182,7 +219,7 @@ class ReleaseMetadataTests(unittest.TestCase):
         environment = dict(os.environ, DICTATE_RELEASE_COMMIT=commit, DICTATE_RELEASE_TAG="v" + version)
         result = subprocess.run([str(self.root / "release.sh"), "verify-source"], env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        manifest = self.root / "Dictate/Sources/Dictate/Resources/parakeet-model.json"
+        manifest = self.root / "Dictate/Sources/Dictate/Resources/tinyasr-model.json"
         manifest.write_text(manifest.read_text() + "\n")
         result = subprocess.run([str(self.root / "release.sh"), "verify-source"], env=environment, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)

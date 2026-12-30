@@ -10,8 +10,7 @@ RELEASE_COMMAND="${1:-release}"
 CANONICAL_RELEASE_FILES=(
     VERSION
     dependencies.env
-    Dictate/Package.resolved
-    Dictate/Sources/Dictate/Resources/parakeet-model.json
+    Dictate/Sources/Dictate/Resources/tinyasr-model.json
     Dictate/Info.plist
     Dictate/Dictate.entitlements
 )
@@ -93,7 +92,7 @@ if [[ -n "${DICTATE_DEPENDENCY_MANIFEST:-}" && "$DICTATE_DEPENDENCY_MANIFEST" !=
     fail "release does not accept a dependency manifest override"
 fi
 export DICTATE_DEPENDENCY_MANIFEST="$DEPENDENCY_MANIFEST"
-CANONICAL_MODEL_MANIFEST="$SCRIPT_DIR/Dictate/Sources/Dictate/Resources/parakeet-model.json"
+CANONICAL_MODEL_MANIFEST="$SCRIPT_DIR/Dictate/Sources/Dictate/Resources/tinyasr-model.json"
 if [[ -n "${DICTATE_MODEL_MANIFEST:-}" && "$DICTATE_MODEL_MANIFEST" != "$CANONICAL_MODEL_MANIFEST" ]]; then
     fail "release does not accept a model manifest override"
 fi

@@ -28,11 +28,6 @@ settings:
     # The version-injection phase reads VERSION and writes the built plist.
     ENABLE_USER_SCRIPT_SANDBOXING: NO
 
-packages:
-  FluidAudio:
-    url: https://github.com/FluidInference/FluidAudio.git
-    exactVersion: 0.18.3
-
 targets:
   DictateSpeechCore:
     type: library.static
@@ -40,7 +35,8 @@ targets:
     sources:
       - path: Dictate/Sources/DictateSpeechCore
     dependencies:
-      - package: FluidAudio
+      - framework: Dictate/Vendor/TinyASR.xcframework
+        embed: false
 
   Dictate:
     type: application
@@ -51,7 +47,8 @@ targets:
         buildPhase: resources
     dependencies:
       - target: DictateSpeechCore
-      - package: FluidAudio
+      - framework: Dictate/Vendor/TinyASR.xcframework
+        embed: false
     settings:
       base:
         PRODUCT_NAME: Dictate # Checked against CFBundleExecutable.

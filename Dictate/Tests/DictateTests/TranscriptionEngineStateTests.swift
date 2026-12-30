@@ -52,7 +52,7 @@ final class TranscriptionEngineStateTests: XCTestCase {
 
     func testPreflightFailureIsActionableAndFailsBeforeMicrophonePermission() async {
         let failure = DictateDependencyPreflightFailure.missingModel(
-            searchedPaths: ["/private/fixture/parakeet"]
+            searchedPaths: ["/private/fixture/tinyasr"]
         )
         let preflight = EnginePreflightFake(result: .failure(failure))
         let permission = EnginePermissionFake()
@@ -68,7 +68,7 @@ final class TranscriptionEngineStateTests: XCTestCase {
         engine.toggleRecording()
         await waitUntil { engine.state == .failed }
 
-        XCTAssertTrue(engine.statusText.contains("Parakeet"))
+        XCTAssertTrue(engine.statusText.contains("TinyASR"))
         XCTAssertEqual(engine.modelRecovery, .setup)
         XCTAssertEqual(permission.statusCallCount, 0)
         XCTAssertEqual(factory.creationCount, 0)

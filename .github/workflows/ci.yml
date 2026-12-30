@@ -45,15 +45,25 @@ jobs:
           # directory must not race on one install location.
           echo "DICTATE_CI_TOOL_CACHE=$RUNNER_TEMP/dictate-tools" >> "$GITHUB_ENV"
 
-      - name: Restore explicit SwiftPM and tool caches
+      - name: Restore explicit SwiftPM, TinyASR, and tool caches
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             Dictate/.build
+            Dictate/Vendor
             ${{ runner.temp }}/dictate-tools
-          key: dictate-v2-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-${{ hashFiles('Dictate/Package.swift', 'Dictate/Package.resolved') }}
+          key: dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-${{ hashFiles('Dictate/Package.swift', 'dependencies.env', 'scripts/install-ci-rust.sh') }}
           restore-keys: |
-            dictate-v2-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-
+            dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-
+
+      - name: Install digest-pinned Rust toolchain and build TinyASR
+        run: |
+          rust_bin="$(./scripts/install-ci-rust.sh)"
+          echo "$rust_bin" >> "$GITHUB_PATH"
+          export PATH="$rust_bin:$PATH"
+          rustc --version
+          cargo --version
+          ./scripts/build-tinyasr.sh
 
       - name: Install digest-pinned lint tools
         run: |
@@ -110,9 +120,9 @@ jobs:
       - name: Assemble and verify extracted deterministic test bundle
         run: |
           fixture_dir="$RUNNER_TEMP/dictate-model-fixture"
-          python3 tests/create-parakeet-fixture.py "$fixture_dir"
+          python3 tests/create-tinyasr-fixture.py "$fixture_dir"
           export DICTATE_MODEL_MANIFEST="$fixture_dir/manifest.json"
-          export DICTATE_MODEL_PATH="$fixture_dir/parakeet-ultra-coreml"
+          export DICTATE_MODEL_PATH="$fixture_dir/tinyasr-en-ru-uk"
           DICTATE_SIGNING_MODE=adhoc ./bundle.sh
           archive="$RUNNER_TEMP/$DICTATE_BUNDLE_NAME-ci.zip"
           extracted="$RUNNER_TEMP/extracted"
@@ -123,7 +133,7 @@ jobs:
             ./scripts/verify-bundle.sh "$extracted/$DICTATE_BUNDLE_NAME.app"
 
   backend-contract:
-    name: Parakeet backend (${{ matrix.architecture }})
+    name: TinyASR backend (${{ matrix.architecture }})
     strategy:
       fail-fast: false
       matrix:
@@ -151,38 +161,55 @@ jobs:
           sw_vers
           xcodebuild -version
           swift --version
+          echo "DICTATE_CI_TOOL_CACHE=$RUNNER_TEMP/dictate-tools" >> "$GITHUB_ENV"
 
-      - name: Restore reviewed Parakeet weights
-        if: matrix.architecture == 'arm64'
+      - name: Restore TinyASR XCFramework and Rust cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            Dictate/Vendor
+            ${{ runner.temp }}/dictate-tools
+          key: dictate-tinyasr-xcf-${{ runner.os }}-${{ hashFiles('dependencies.env', 'Dictate/Info.plist', 'scripts/install-ci-rust.sh') }}
+
+      - name: Build pinned Universal TinyASR native library
+        run: |
+          if ! ./scripts/build-tinyasr.sh; then
+            rust_bin="$(./scripts/install-ci-rust.sh)"
+            echo "$rust_bin" >> "$GITHUB_PATH"
+            export PATH="$rust_bin:$PATH"
+            rustc --version
+            ./scripts/build-tinyasr.sh
+          fi
+
+      - name: Restore reviewed TinyASR weights
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: models
-          key: dictate-parakeet-ultra-${{ hashFiles('Dictate/Sources/Dictate/Resources/parakeet-model.json') }}
+          key: dictate-tinyasr-en-ru-uk-${{ hashFiles('Dictate/Sources/Dictate/Resources/tinyasr-model.json') }}
 
       - name: Install and verify the pinned production model
-        if: matrix.architecture == 'arm64'
         run: ./scripts/dependency-tool.sh install-model
 
-      - name: Exercise Parakeet inference or unsupported-hardware preflight
+      - name: Exercise TinyASR inference natively on arm64 and under Rosetta on x86_64
         env:
-          DICTATE_PARAKEET_SMOKE_TEST: '1'
+          DICTATE_TINYASR_SMOKE_TEST: '1'
           DICTATE_TEST_AUDIO: ${{ github.workspace }}/tests/fixtures/jfk.wav
         run: |
           if [[ "${{ matrix.architecture }}" == 'arm64' ]]; then
             swift test --package-path Dictate \
               --triple "arm64-apple-macosx$DICTATE_MINIMUM_SYSTEM_VERSION" \
-              --scratch-path Dictate/.build/parakeet-arm64 \
-              --filter ParakeetIntegrationTests -Xswiftc -warnings-as-errors
+              --scratch-path Dictate/.build/tinyasr-arm64 \
+              --filter TinyASRIntegrationTests -Xswiftc -warnings-as-errors
           else
             # SwiftPM's --filter lists tests with a helper that always launches
             # natively and cannot load an x86_64 bundle, so run the translated
-            # XCTest suite unfiltered and require that the Intel guard ran.
-            log="$RUNNER_TEMP/intel-guard.log"
+            # XCTest suite unfiltered and require that TinyASR integration ran.
+            log="$RUNNER_TEMP/x86_64-tinyasr.log"
             /usr/bin/arch -x86_64 swift test --package-path Dictate \
               --triple "x86_64-apple-macosx$DICTATE_MINIMUM_SYSTEM_VERSION" \
-              --scratch-path Dictate/.build/parakeet-x86_64 \
+              --scratch-path Dictate/.build/tinyasr-x86_64 \
               --disable-swift-testing -Xswiftc -warnings-as-errors 2>&1 | tee "$log"
-            grep -F "testIntelPreflightRejectsUnsupportedHardwareBeforeLoadingModels]' passed" "$log"
+            grep -F "testPinnedModelsTranscribeKnownSpeechAndProduceLiveDrafts]' passed" "$log"
           fi
 
   required:

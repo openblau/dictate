@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Install and verify the reviewed Parakeet Core ML directory using only stdlib."""
+"""Install and verify the reviewed TinyASR runtime model directory using only stdlib."""
 import argparse
 import concurrent.futures
+import gzip
 import hashlib
 import json
 import os
@@ -16,7 +17,13 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parent.parent
-CANONICAL_MANIFEST = ROOT / "Dictate/Sources/Dictate/Resources/parakeet-model.json"
+CANONICAL_MANIFEST = ROOT / "Dictate/Sources/Dictate/Resources/tinyasr-model.json"
+
+
+def _validate_relative_path(raw_path, field_name):
+    name = PurePosixPath(raw_path)
+    if name.is_absolute() or ".." in name.parts or str(name) != raw_path or "\\" in raw_path:
+        raise ValueError(f"unsafe model file {field_name}")
 
 
 def load_manifest(path):
@@ -32,13 +39,19 @@ def load_manifest(path):
     if not files or len({item["path"] for item in files}) != len(files):
         raise ValueError("empty or duplicate model file list")
     for item in files:
-        name = PurePosixPath(item["path"])
-        if name.is_absolute() or ".." in name.parts or str(name) != item["path"] or "\\" in item["path"]:
-            raise ValueError("unsafe model file path")
+        _validate_relative_path(item["path"], "path")
         if not isinstance(item["size"], int) or item["size"] <= 0:
             raise ValueError("invalid model file size")
         if not re.fullmatch(r"[0-9a-f]{64}", item["sha256"]):
             raise ValueError("invalid model file digest")
+        if "sourcePath" in item:
+            _validate_relative_path(item["sourcePath"], "sourcePath")
+        if "compressedSize" in item:
+            if not isinstance(item["compressedSize"], int) or item["compressedSize"] <= 0:
+                raise ValueError("invalid compressed model file size")
+        if "compressedSha256" in item:
+            if not re.fullmatch(r"[0-9a-f]{64}", item["compressedSha256"]):
+                raise ValueError("invalid compressed model file digest")
     return manifest
 
 
@@ -64,24 +77,52 @@ def verify(root, manifest):
         verify_file(root, item)
 
 
+def _decompress_gzip(gz_path, destination_path, max_size):
+    total = 0
+    with gzip.open(gz_path, "rb") as source, destination_path.open("wb") as destination:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            total += len(block)
+            if total > max_size:
+                raise ValueError(f"decompressed file exceeds pinned size: {destination_path.name}")
+            destination.write(block)
+
+
 def download_file(staging, manifest, item):
-    path = Path(staging) / item["path"]
+    staging = Path(staging)
+    path = staging / item["path"]
     path.parent.mkdir(parents=True, exist_ok=True)
-    name = urllib.parse.quote(item["path"], safe="/")
+    source_path = item.get("sourcePath", item["path"])
+    is_gzip = source_path.endswith(".gz") and not item["path"].endswith(".gz")
+    expected_download_size = item.get("compressedSize", item["size"]) if is_gzip else item["size"]
+    expected_download_sha256 = item.get("compressedSha256", item["sha256"]) if is_gzip else item["sha256"]
+
+    name = urllib.parse.quote(source_path, safe="/")
     url = f"https://huggingface.co/{manifest['repository']}/resolve/{manifest['revision']}/{name}"
     for attempt in range(3):
+        download_target = path.with_name(path.name + ".download.gz") if is_gzip else path
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": "Dictate-model-setup/2"})
-            with urllib.request.urlopen(request, timeout=120) as response, path.open("wb") as destination:
+            request = urllib.request.Request(url, headers={"User-Agent": "Dictate-model-setup/3"})
+            digest = hashlib.sha256()
+            with urllib.request.urlopen(request, timeout=180) as response, download_target.open("wb") as destination:
                 total = 0
                 for block in iter(lambda: response.read(1024 * 1024), b""):
                     total += len(block)
-                    if total > item["size"]:
-                        raise ValueError(f"download exceeds pinned size: {item['path']}")
+                    if total > expected_download_size:
+                        raise ValueError(f"download exceeds pinned size: {source_path}")
+                    digest.update(block)
                     destination.write(block)
+            if total != expected_download_size:
+                raise ValueError(f"downloaded size mismatch: {source_path}")
+            if digest.hexdigest() != expected_download_sha256:
+                raise ValueError(f"downloaded digest mismatch: {source_path}")
+            if is_gzip:
+                _decompress_gzip(download_target, path, item["size"])
+                download_target.unlink()
             verify_file(staging, item)
             return
         except Exception:
+            if is_gzip and download_target.exists():
+                download_target.unlink()
             if attempt == 2:
                 raise
             time.sleep(attempt + 1)
@@ -91,12 +132,12 @@ def install(destination, manifest, downloader=download_file):
     destination = Path(destination)
     try:
         verify(destination, manifest)
-        print(f"Verified cached Parakeet model: {destination}")
+        print(f"Verified cached TinyASR model: {destination}")
         return
     except (OSError, ValueError):
         pass
     destination.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".parakeet-download-", dir=destination.parent))
+    staging = Path(tempfile.mkdtemp(prefix=".tinyasr-download-", dir=destination.parent))
     backup = None
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
@@ -113,7 +154,7 @@ def install(destination, manifest, downloader=download_file):
             if backup is not None:
                 backup.rename(destination)
             raise
-        print(f"Installed verified Parakeet model: {destination}")
+        print(f"Installed verified TinyASR model: {destination}")
     finally:
         if staging.exists():
             shutil.rmtree(staging)
@@ -133,7 +174,7 @@ def main():
         install(destination, manifest)
     else:
         verify(destination, manifest)
-        print(f"Verified Parakeet model: {destination}")
+        print(f"Verified TinyASR model: {destination}")
 
 
 if __name__ == "__main__":

@@ -21,11 +21,11 @@ extension TranscriptionEngine {
         case .noSpeech:
             dependencyLogger.notice("Transcription succeeded with no speech")
         case let .modelUnavailable(failure):
-            dependencyLogger.error("Parakeet model unavailable; category: \(Self.preflightFailureCategory(failure), privacy: .public)")
+            dependencyLogger.error("TinyASR model unavailable; category: \(Self.preflightFailureCategory(failure), privacy: .public)")
         case let .invalidAudio(reason):
             dependencyLogger.error("Transcription rejected invalid audio; reason: \(String(describing: reason), privacy: .public)")
         case let .inferenceFailed(diagnostic):
-            dependencyLogger.error("Parakeet inference failed; domain: \(diagnostic.domain, privacy: .private), code: \(diagnostic.code, privacy: .public)")
+            dependencyLogger.error("TinyASR inference failed; domain: \(diagnostic.domain, privacy: .private), code: \(diagnostic.code, privacy: .public)")
         case .cancelled:
             dependencyLogger.notice("Transcription cancelled")
         }

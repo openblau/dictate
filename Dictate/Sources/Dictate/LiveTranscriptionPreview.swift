@@ -15,10 +15,10 @@ struct LiveDraftWindow: Equatable, Sendable {
     var lockSearchEnd: TimeInterval = 25
 }
 
-/// Owns the best-effort draft loop. Each draft is a full-context Parakeet pass
-/// over the unlocked audio with fresh decoder state, so drafts carry near-final
-/// accuracy; a later pass may revise words an earlier draft showed. Passes run
-/// back to back. Preview failures never stop recording or deliver partial text.
+/// Owns the best-effort draft loop. In native streaming mode it feeds 16 kHz
+/// PCM deltas directly into TinyASR's incremental streaming session; in
+/// full-window snapshot mode it re-transcribes the unlocked window. Preview
+/// failures never stop recording or deliver partial text.
 @MainActor
 final class LiveTranscriptionPreview {
     private let recordingFileStore: any RecordingFileStoring
@@ -41,8 +41,7 @@ final class LiveTranscriptionPreview {
     private var directSampleURL: URL?
     private var directWAVHeader: DirectPCM16WAVReader.Header?
     private var directSamples: [Float] = []
-    private let draftChunkCache = SessionChunkCache()
-    /// Hybrid `4 s` sliding-window session with instant volatile-tail previews.
+    /// Native TinyASR streaming session fed incrementally from active WAV deltas.
     private var streamingURL: URL?
     private var streamingHeader: DirectPCM16WAVReader.Header?
     private var streamingConsumedFrames = 0
@@ -117,7 +116,6 @@ final class LiveTranscriptionPreview {
         directSampleURL = nil
         directWAVHeader = nil
         directSamples.removeAll(keepingCapacity: false)
-        draftChunkCache.clear()
         if let activeSession = streamingSession {
             streamingSession = nil
             Task { await activeSession.cancel() }
@@ -146,11 +144,10 @@ final class LiveTranscriptionPreview {
     }
 
     /// Authoritative final pass over the finished recording.
-    /// - `.fullRecording` (default): decodes the complete WAV through FluidAudio's
-    ///   overlap-merged `ChunkProcessor`, `seamGapRepair`, optional CTC context-biasing,
-    ///   and optional Two-Pass recognizer—avoiding any zero-overlap draft lock seam.
+    /// - `.fullRecording` (default): decodes the complete WAV through TinyASR's
+    ///   full-context bounded sliding-window beam decoder (`tinyasr_file`).
     /// - `.windowedTailOnly`: reuses locked live-draft text and decodes only the tail
-    ///   for minimum stop latency on long dictations.
+    ///   for minimum stop latency when using snapshot drafts.
     func finalTranscription(
         recordingURL: URL,
         options: TranscriptionRequestOptions
@@ -185,7 +182,7 @@ final class LiveTranscriptionPreview {
     private func refresh(recordingURL: URL, options: TranscriptionRequestOptions) async -> String? {
         guard !Task.isCancelled else { return nil }
 
-        if options.settings.liveDraftMode == .slidingWindow4s,
+        if options.settings.liveDraftMode == .streaming,
            !streamingUnavailable,
            recordingSnapshotter is ActiveWAVRecordingSnapshotter,
            let streamingTranscriber = transcriber as? any StreamingDraftTranscribing {
@@ -197,7 +194,7 @@ final class LiveTranscriptionPreview {
                 return streamedDraft
             }
             if streamingHeader != nil, !streamingUnavailable {
-                // Valid 16 kHz PCM stream active; waiting for next hybrid draft update.
+                // Valid 16 kHz PCM stream active; waiting for next streaming update.
                 return nil
             }
         }
@@ -208,7 +205,6 @@ final class LiveTranscriptionPreview {
                 directSampleURL = recordingURL
                 directWAVHeader = nil
                 directSamples.removeAll(keepingCapacity: true)
-                draftChunkCache.clear()
             }
             if let layout = DirectPCM16WAVReader.appendNewSamples(
                 from: recordingURL,
@@ -236,8 +232,7 @@ final class LiveTranscriptionPreview {
                 let outcome = await directTranscriber.transcribeDetailed(
                     samples: slice,
                     sampleRate: layout.sampleRate,
-                    options: options,
-                    chunkCache: draftChunkCache
+                    options: options
                 )
                 guard !Task.isCancelled else { return nil }
                 switch outcome {
@@ -360,8 +355,7 @@ final class LiveTranscriptionPreview {
         let outcome = await directTranscriber.transcribeDetailed(
             samples: segment,
             sampleRate: rate,
-            options: options,
-            chunkCache: draftChunkCache
+            options: options
         )
         guard !Task.isCancelled else { return }
         switch outcome {

@@ -7,16 +7,17 @@ final class DependencyResolverContractTests: XCTestCase {
     private var manifestURL: URL!
 
     override func setUpWithError() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("Dictate-ParakeetResolver-\(UUID().uuidString)")
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("Dictate-TinyASRResolver-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         manifestURL = root.appendingPathComponent("manifest.json")
-        let paths = ParakeetModelContract.requiredComponents.map { $0 + "/coremldata.bin" } + ["parakeet_vocab.json"]
         let manifest: [String: Any] = [
-            "repository": ParakeetModelContract.repository,
+            "repository": TinyASRModelContract.repository,
             "revision": String(repeating: "a", count: 40),
-            "directory": ParakeetModelContract.directoryName,
-            "fluidAudioVersion": ParakeetModelContract.sdkVersion,
-            "files": paths.map { ["path": $0, "size": 3, "sha256": String(repeating: "b", count: 64)] as [String: Any] },
+            "directory": TinyASRModelContract.directoryName,
+            "tinyasrVersion": TinyASRModelContract.backendVersion,
+            "files": TinyASRModelContract.requiredFiles.map {
+                ["path": $0, "size": 3, "sha256": String(repeating: "b", count: 64)] as [String: Any]
+            },
         ]
         try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
     }
@@ -41,7 +42,7 @@ final class DependencyResolverContractTests: XCTestCase {
 
     func testRelativeOverrideResolvesAgainstWorkingDirectory() throws {
         let model = try stageModels(under: root)
-        let ready = try resolved(configuration(environment: ["DICTATE_MODEL_PATH": "models/" + ParakeetModelContract.directoryName]))
+        let ready = try resolved(configuration(environment: ["DICTATE_MODEL_PATH": "models/" + TinyASRModelContract.directoryName]))
         XCTAssertEqual(ready.model.url, model)
         XCTAssertEqual(ready.model.source, .override)
     }
@@ -60,7 +61,7 @@ final class DependencyResolverContractTests: XCTestCase {
     func testIncompletePreferredBundleCannotFallBackToOtherWeights() throws {
         let bundle = try stageModels(under: root.appendingPathComponent("resources"))
         _ = try stageModels(under: root.appendingPathComponent("checkout"))
-        try FileManager.default.removeItem(at: bundle.appendingPathComponent("Encoder.mlmodelc/coremldata.bin"))
+        try FileManager.default.removeItem(at: bundle.appendingPathComponent(TinyASRModelContract.vadFileName))
         let config = configuration(environment: ["DICTATE_DEVELOPMENT_ROOT": root.appendingPathComponent("checkout").path])
         guard case .failure(.invalidModel) = DictateDependencyResolver(configuration: config).preflight() else {
             return XCTFail("Expected the incomplete bundled model to fail")
@@ -69,7 +70,7 @@ final class DependencyResolverContractTests: XCTestCase {
 
     func testTruncatedModelAndUnreadableManifestAreRejected() throws {
         let model = try stageModels(under: root.appendingPathComponent("resources"))
-        try Data().write(to: model.appendingPathComponent("Decoder.mlmodelc/coremldata.bin"))
+        try Data().write(to: model.appendingPathComponent(TinyASRModelContract.asrFileName))
         guard case .failure(.invalidModel) = DictateDependencyResolver(configuration: configuration()).preflight() else {
             return XCTFail("Expected a truncated model to fail")
         }
@@ -85,50 +86,45 @@ final class DependencyResolverContractTests: XCTestCase {
         }
     }
 
-    func testLegacyJointModelCannotSatisfyUltraContract() throws {
+    func testLegacyParakeetRepositoryCannotSatisfyTinyASRContract() throws {
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+        manifest["repository"] = "FluidInference/parakeet-ultra-coreml"
+        try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
+        _ = try stageModels(under: root.appendingPathComponent("resources"))
+        guard case .failure(.invalidModel) = DictateDependencyResolver(configuration: configuration()).preflight() else {
+            return XCTFail("TinyASR must reject a manifest for the legacy Parakeet repository")
+        }
+    }
+
+    func testMissingRequiredTinyASRComponentIsRejected() throws {
         var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
         var files = try XCTUnwrap(manifest["files"] as? [[String: Any]])
-        let joint = try XCTUnwrap(files.firstIndex { ($0["path"] as? String) == "JointDecisionv3.mlmodelc/coremldata.bin" })
-        files[joint]["path"] = "JointDecision.mlmodelc/coremldata.bin"
+        files.removeAll { ($0["path"] as? String) == TinyASRModelContract.lidFileName }
         manifest["files"] = files
         try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
         _ = try stageModels(under: root.appendingPathComponent("resources"))
         guard case .failure(.invalidModel) = DictateDependencyResolver(configuration: configuration()).preflight() else {
-            return XCTFail("Ultra must reject assets declaring the v2 joint contract")
+            return XCTFail("TinyASR must reject a manifest missing a required model component")
         }
     }
 
-    func testLegacyRepositoryCannotSatisfyUltraContract() throws {
-        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
-        manifest["repository"] = "FluidInference/parakeet-tdt-0.6b-v2-coreml"
-        try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
-        _ = try stageModels(under: root.appendingPathComponent("resources"))
-        guard case .failure(.invalidModel) = DictateDependencyResolver(configuration: configuration()).preflight() else {
-            return XCTFail("Ultra must reject a manifest for the legacy model repository")
-        }
-    }
-
-    func testReviewedManifestPinsCompleteWeightsAndSDK() throws {
-        let manifest = try JSONDecoder().decode(ParakeetModelManifest.self, from: Data(contentsOf: ParakeetModelContract.manifestURL))
-        XCTAssertEqual(manifest.repository, ParakeetModelContract.repository)
-        XCTAssertEqual(manifest.directory, ParakeetModelContract.directoryName)
-        XCTAssertEqual(manifest.fluidAudioVersion, ParakeetModelContract.sdkVersion)
+    func testReviewedManifestPinsCompleteWeightsAndBackendVersion() throws {
+        let manifest = try JSONDecoder().decode(TinyASRModelManifest.self, from: Data(contentsOf: TinyASRModelContract.manifestURL))
+        XCTAssertEqual(manifest.repository, TinyASRModelContract.repository)
+        XCTAssertEqual(manifest.directory, TinyASRModelContract.directoryName)
+        XCTAssertEqual(manifest.tinyasrVersion, TinyASRModelContract.backendVersion)
         XCTAssertNotNil(manifest.revision.range(of: "^[0-9a-f]{40}$", options: .regularExpression))
-        for component in ParakeetModelContract.requiredComponents {
-            XCTAssertTrue(manifest.files.contains { $0.path == component + "/coremldata.bin" })
+        for required in TinyASRModelContract.requiredFiles {
+            XCTAssertTrue(manifest.files.contains { $0.path == required }, "Missing \(required) in reviewed manifest")
         }
-        XCTAssertTrue(manifest.files.contains { $0.path == "parakeet_vocab.json" })
         for file in manifest.files {
             XCTAssertGreaterThan(file.size, 0)
             XCTAssertNotNil(file.sha256.range(of: "^[0-9a-f]{64}$", options: .regularExpression))
         }
-        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let resolved = try String(contentsOf: package.appendingPathComponent("Package.resolved"), encoding: .utf8)
-        XCTAssertTrue(resolved.contains("\"version\" : \"0.18.3\""))
     }
 
-    private func configuration(environment: [String: String] = [:]) -> ParakeetResolverConfiguration {
-        ParakeetResolverConfiguration(
+    private func configuration(environment: [String: String] = [:]) -> TinyASRResolverConfiguration {
+        TinyASRResolverConfiguration(
             environment: environment,
             bundleResourceURL: root.appendingPathComponent("resources"),
             executableURL: nil,
@@ -138,7 +134,7 @@ final class DependencyResolverContractTests: XCTestCase {
         )
     }
 
-    private func resolved(_ config: ParakeetResolverConfiguration) throws -> DictateDependencyPreflight {
+    private func resolved(_ config: TinyASRResolverConfiguration) throws -> DictateDependencyPreflight {
         switch DictateDependencyResolver(configuration: config).preflight() {
         case let .ready(value): value
         case let .failure(failure): throw failure
@@ -146,8 +142,8 @@ final class DependencyResolverContractTests: XCTestCase {
     }
 
     private func stageModels(under parent: URL) throws -> URL {
-        let model = parent.appendingPathComponent("models").appendingPathComponent(ParakeetModelContract.directoryName, isDirectory: true)
-        let manifest = try JSONDecoder().decode(ParakeetModelManifest.self, from: Data(contentsOf: manifestURL))
+        let model = parent.appendingPathComponent("models").appendingPathComponent(TinyASRModelContract.directoryName, isDirectory: true)
+        let manifest = try JSONDecoder().decode(TinyASRModelManifest.self, from: Data(contentsOf: manifestURL))
         for file in manifest.files {
             let url = model.appendingPathComponent(file.path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

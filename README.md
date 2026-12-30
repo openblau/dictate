@@ -1,12 +1,12 @@
 # Dictate
 
-Dictate is a macOS menu bar app for recording speech, transcribing it live at the cursor with Parakeet, and inserting the final transcription into the focused text field.
+Dictate is a macOS menu bar app for recording speech, transcribing it live at the cursor with [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR), and inserting the final transcription into the focused text field.
 
 While recording, Dictate shows the live transcript in a small overlay just below
-the text cursor and an active microphone in the menu bar. New words appear the
-moment each pass finishes, drawn faint. Every draft is a full-context pass with
-fresh decoder state, so a later pass may correct a word; once two consecutive
-passes agree on a word and everything before it, a soft left-to-right sweep
+the text cursor and an active microphone in the menu bar. By default, Dictate
+streams live audio incrementally into TinyASR's native streaming session with
+real-time partials and full-context open-sentence updates; once two consecutive
+updates agree on a word and everything before it, a soft left-to-right sweep
 develops it to full strength. Apps that do not report the cursor position, such
 as Chrome's web fields, place the overlay at the field's first line, and apps
 without an accessible field place it at the mouse pointer.
@@ -58,15 +58,16 @@ and in the inserted text.
 
 Matching ignores capitals, only matches whole words, and treats the gaps
 between the heard words as optional, so one entry covers "block swap", "Block
-Swap", "blockswap" and "block-swap". A replacement always applies: with the
-entry above there is no way to dictate the literal words "block swap". Edits
-are saved as you type and apply from the next recording. Custom words correct
-spelling only; they do not change what the recognizer hears.
+Swap", "blockswap" and "block-swap". Target spellings are also fed directly
+into TinyASR's built-in BPE shallow-fusion context biasing (so leaving the
+left column blank boosts recognition without forcing a regex rewrite). Edits
+are saved as you type and apply from the next recording.
 
 ## Requirements
 
-- macOS 14+ on Apple Silicon; Parakeet requires the native arm64 app
-- Parakeet Ultra Core ML assets (about 632 MB; included in packaged apps)
+- macOS 14+ on Apple Silicon or Intel (`arm64` and `x86_64` Universal 2)
+- TinyASR INT4 runtime assets (~46 MB uncompressed / ~39 MiB download; included in packaged apps)
+- Rust toolchain (`cargo`, `rustc`, `rustup`) for building the pinned `libtinyasr.a` XCFramework from source
 - Python 3.9+ for model setup and bundle verification
 - Accessibility access for auto-insert and synthetic paste fallback
 - Microphone access
@@ -101,10 +102,11 @@ From a clean checkout, run:
 ./setup.sh
 ```
 
-Setup downloads and verifies every file of the pinned Parakeet Ultra
-model, then builds the release executable. FluidAudio 0.18.3 is linked into
-Dictate through Swift Package Manager; no separate transcription executable
-or Homebrew STT formula is required. Setup prints the built executable path.
+Setup builds the pinned universal `TinyASR.xcframework` from
+[`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr), downloads and
+verifies every file of the pinned TinyASR model pack, and then builds the
+release executable. No separate transcription executable or Homebrew STT
+formula is required. Setup prints the built executable path.
 Use `bun dictate` to build and deploy the app, or `./bundle.sh` to build a local
 app bundle with macOS permissions.
 The built executable is located at:
@@ -169,91 +171,88 @@ come from `./bundle.sh`, which is what CI verifies.
 See [docs/RELEASING.md](docs/RELEASING.md) for the architecture, signing,
 notarization, and required-check policy.
 
-## Parakeet transcription workflow
+## TinyASR transcription workflow
 
-The app loads [Parakeet Ultra](https://huggingface.co/FluidInference/parakeet-ultra-coreml/tree/95eaa59a39d4394f047a4dc5cce480388a60d1b6)
-through [FluidAudio](https://github.com/FluidInference/FluidAudio). Ultra is a
-post-trained Parakeet v3 model supporting 25 languages.
-It uses Core ML's CPU and Neural Engine on Apple Silicon. The Universal 2 app
-shows an unsupported-hardware message on Intel or under Rosetta before loading
-models. Weights and the batch manager remain resident between recordings. Startup
-prewarms inference after Core ML loads and compiles for the device.
+The app loads [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)
+(`en-ru-uk` quantized INT4 Zipformer + Silero VAD + `tinylid` + `tinypar`)
+through [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) compiled as a
+zero-dependency Universal 2 (`arm64` + `x86_64`) static XCFramework with native
+SIMD kernels for Apple Silicon (`i8mm` / `dotprod` / NEON) and Intel (`AVX-512`
+/ `AVX2` / `AVX`). Loaded weights remain resident between recordings (~100 MiB
+RAM), and startup prewarms the worker thread pool immediately after load.
 
-During capture, live preview transcribes a snapshot of the open recording, then
-starts the next pass as soon as the previous one finishes (at most ten per
-second). A pass over 30 seconds of audio takes about a quarter second on Apple
-Silicon, so drafts carry final-pass accuracy at near-live speed. Once more than
-30 seconds of speech is pending, Dictate locks in the text up to the quietest
-moment 15–25 seconds in, so a word is never split, and later passes re-transcribe
-only the audio after it. The final pass covers the same unlocked audio, so release
-costs one short pass however long the dictation ran. If that windowed pass fails,
-the complete recording is transcribed instead.
+During capture, live preview feeds 16 kHz mono PCM deltas directly into
+TinyASR's native streaming session (`tinyasr_session`), emitting instant
+partials and full-context open-sentence updates with built-in Silero VAD and
+end-of-turn detection. When **Spoken Language** is set to **Automatic**,
+`tinylid` identifies English, Russian, or Ukrainian automatically from speech
+activity. On release, the final pass decodes the complete recording with
+TinyASR's bounded-window full-context beam search (`beam=4`, ~120× realtime on
+Apple Silicon).
 
-Inference is offline. Dictate uses `AsrModels.loadLocal`, disables SDK network
-fetches, and suppresses SDK transcript logging. Setup is the only model-download
-step. Optional vocabulary boosting and LLM text cleanup can be added separately.
+Inference is completely offline. Setup is the only download step. Optional
+automatic paragraph formatting (`tinypar`, >300 chars) and built-in BPE
+shallow-fusion context biasing (using your Custom Words list) can be toggled
+under **Accuracy & Models…**.
 
 ## Dependency discovery and preflight
 
 Dictate resolves and loads local models before requesting microphone permission
 or allocating recording files. Missing, incomplete, unreadable, or incorrectly
-sized assets become visible setup errors. Core ML load failures remain distinct
-from successful no-speech results. Startup logs include the SDK version and
+sized assets become visible setup errors. Native load failures remain distinct
+from successful no-speech results. Startup logs include the backend version and
 resolution source; paths remain private and dictated text is never logged.
 
 Model directories are searched in this order:
 
 1. `DICTATE_MODEL_PATH`, an explicit directory override (relative paths resolve
    against the working directory). An invalid override fails without fallback.
-2. Bundled `Contents/Resources/models/parakeet-ultra-coreml`.
-3. `models/parakeet-ultra-coreml` under `DICTATE_DEVELOPMENT_ROOT`, the
+2. Bundled `Contents/Resources/models/tinyasr-en-ru-uk`.
+3. `models/tinyasr-en-ru-uk` under `DICTATE_DEVELOPMENT_ROOT`, the
    checkout inferred from a SwiftPM executable, the working directory, and its
    parent.
-4. `~/Library/Application Support/Dictate/models/parakeet-ultra-coreml`.
+4. `~/Library/Application Support/Dictate/models/tinyasr-en-ru-uk`.
 
 An incomplete preferred directory fails without silently selecting other weights.
-When upgrading from Parakeet v2, rerun `./setup.sh` to install Ultra and update or
-unset any `DICTATE_MODEL_PATH` override that points at `parakeet-tdt-0.6b-v2-coreml`.
-Old v2 assets cannot be loaded as Ultra; the installer leaves their directory
-untouched, and it can be removed once the new model is verified.
-`DICTATE_MODEL_PATH` now names a directory, rather than a GGML file. Remove old
-Whisper-specific environment overrides when migrating an existing checkout.
+When migrating from Parakeet, rerun `./setup.sh` to install TinyASR and unset
+any `DICTATE_MODEL_PATH` override pointing at `parakeet-ultra-coreml`.
 
 ## Pinned model supply chain
 
-[`parakeet-model.json`](Dictate/Sources/Dictate/Resources/parakeet-model.json)
-pins the model repository, immutable revision, and exact size and SHA-256 for
-all 18 required compiled Core ML and vocabulary files.
+[`tinyasr-model.json`](Dictate/Sources/Dictate/Resources/tinyasr-model.json)
+pins the Hugging Face model repository, immutable revision, and exact compressed
+and uncompressed sizes and SHA-256 digests for all 4 runtime files
+(`en-ru-uk.tzf`, `silero_vad.onnx`, `tinylid.bin`, `tinypar.tpar`).
 [`dependencies.env`](dependencies.env) mirrors the reviewed model identity and
-SDK version; tests prevent those values from drifting.
-[`Package.resolved`](Dictate/Package.resolved) pins the FluidAudio source revision.
+pins the exact `dkaraush/tinyasr` source commit built into
+`Dictate/Vendor/TinyASR.xcframework`; tests prevent those values from drifting.
 
 The model installer verifies cached assets before avoiding the network. Downloads
-use the immutable revision, bounded retries, and a temporary directory. Every file
-must pass size and digest checks before installation. A corrupt existing cache is
-retained under an `.invalid.<uuid>` directory after a verified replacement is
-ready; failed downloads leave the prior cache untouched.
+use the immutable revision, bounded retries, and a temporary directory. Every
+`.gz` archive is verified by size and SHA-256, decompressed, and re-verified
+against its uncompressed size and digest before installation. A corrupt existing
+cache is retained under an `.invalid.<uuid>` directory after a verified
+replacement is ready; failed downloads leave the prior cache untouched.
 
 Setup, bundle assembly, and bundle verification use the same verifier:
 
 ```sh
-./scripts/dependency-tool.sh verify-model ./models/parakeet-ultra-coreml
+./scripts/dependency-tool.sh verify-model ./models/tinyasr-en-ru-uk
 ```
 
 Production setup and release reject alternate model manifests. Developer ID
 bundling also rejects manifest overrides. CI uses a small deterministic fixture
-to verify packaging, plus real model inference on Apple Silicon and the
-unsupported-hardware guard for `x86_64` under Rosetta.
+to verify packaging, plus real TinyASR inference on both `arm64` and `x86_64`
+(under Rosetta).
 
-To update the dependency, review the SDK pin, the immutable model revision, every
-file size and digest, the resolver contract, and native inference checks together.
-Run the Swift, model-installer, lint, and bundle gates before publishing.
+To update the dependency, review the `dkaraush/tinyasr` source revision, the
+immutable Hugging Face model revision, every file size and digest, the resolver
+contract, and native inference checks together. Run the Swift, model-installer,
+lint, and bundle gates before publishing.
 
-The [Parakeet Ultra checkpoint](https://huggingface.co/moondream/parakeet-ultra)
-by Moondream is based on [NVIDIA Parakeet TDT v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3).
-The [Core ML conversion](https://huggingface.co/FluidInference/parakeet-ultra-coreml/blob/95eaa59a39d4394f047a4dc5cce480388a60d1b6/README.md)
-by FluidInference is licensed under CC BY 4.0, as is the upstream checkpoint.
-FluidAudio is licensed under Apache 2.0.
+[TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)
+and [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) are licensed under
+Apache License 2.0.
 
 ## Homebrew Tap
 

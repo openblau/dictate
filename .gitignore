@@ -18,8 +18,9 @@ dist/
 # machine-specific development team.
 /Local.xcconfig
 
-# Downloaded Parakeet models
+# Downloaded TinyASR models and built native library
 models/
+Dictate/Vendor/
 
 # Python fixture bytecode
 __pycache__/

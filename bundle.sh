@@ -117,6 +117,10 @@ build_product() {
     printf '%s\n' "$bin_path/$EXECUTABLE_NAME"
 }
 
+echo "==> Ensuring Universal TinyASR native library is built..."
+DICTATE_DEPENDENCY_MANIFEST="$DEPENDENCY_MANIFEST" \
+    "$SCRIPT_DIR/scripts/build-tinyasr.sh"
+
 echo "==> Building warnings-as-errors Universal 2 release..."
 ARM64_PRODUCT="$(build_product arm64)"
 X86_64_PRODUCT="$(build_product x86_64)"
@@ -145,8 +149,8 @@ echo "==> Assembling canonical bundle metadata and resources..."
 lipo -create "$ARM64_PRODUCT" "$X86_64_PRODUCT" -output "$MACOS/$EXECUTABLE_NAME"
 chmod 755 "$MACOS/$EXECUTABLE_NAME"
 cp -R -- "$MODEL_PATH" "$RESOURCES/models/$MODEL_DIRECTORY_NAME"
-# SwiftPM resource bundles are required by Bundle.module in Dictate and FluidAudio.
-cp -- "$CANONICAL_MODEL_MANIFEST" "$RESOURCES/parakeet-model.json"
+# SwiftPM resource bundles are required by Bundle.module in Dictate.
+cp -- "$CANONICAL_MODEL_MANIFEST" "$RESOURCES/tinyasr-model.json"
 PRODUCT_DIRECTORY="$(dirname -- "$ARM64_PRODUCT")"
 for resource_bundle in "$PRODUCT_DIRECTORY"/*.bundle; do
     [[ -d "$resource_bundle" ]] || continue
@@ -170,12 +174,10 @@ for resource_bundle in "$PRODUCT_DIRECTORY"/*.bundle; do
     fi
 done
 mkdir -p "$RESOURCES/Licenses"
-SDK_SOURCE="$PACKAGE_DIR/.build/release-arm64/checkouts/FluidAudio"
-[[ -r "$SDK_SOURCE/LICENSE" ]] || fail "reviewed FluidAudio license is missing"
-cp -- "$SDK_SOURCE/LICENSE" "$RESOURCES/Licenses/FluidAudio-Apache-2.0.txt"
-cp -R -- "$SDK_SOURCE/ThirdPartyLicenses" "$RESOURCES/Licenses/FluidAudio-ThirdParty"
-cp -- "$PACKAGE_DIR/Sources/Dictate/Resources/ParakeetNOTICE.txt" "$RESOURCES/Licenses/ParakeetNOTICE.txt"
-# SwiftPM checkouts are read-only; the copied notices must permit xattr cleanup.
+TINYASR_LICENSE="$PACKAGE_DIR/Vendor/TinyASR-Apache-2.0.txt"
+[[ -r "$TINYASR_LICENSE" ]] || fail "reviewed TinyASR license is missing"
+cp -- "$TINYASR_LICENSE" "$RESOURCES/Licenses/TinyASR-Apache-2.0.txt"
+cp -- "$PACKAGE_DIR/Sources/Dictate/Resources/TinyASRNOTICE.txt" "$RESOURCES/Licenses/TinyASRNOTICE.txt"
 chmod -R u+w "$RESOURCES/Licenses"
 DICTATE_DEPENDENCY_MANIFEST="$DEPENDENCY_MANIFEST" \
     "$SCRIPT_DIR/scripts/dependency-tool.sh" verify-model "$RESOURCES/models/$MODEL_DIRECTORY_NAME"

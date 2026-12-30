@@ -1,26 +1,36 @@
 import Foundation
 
-/// These weights and the SDK version are reviewed together. Setup and bundling
-/// verify every file against the same manifest before the app loads local assets.
-enum ParakeetModelContract {
-    static let repository = "FluidInference/parakeet-ultra-coreml"
-    static let directoryName = "parakeet-ultra-coreml"
-    static let sdkVersion = "0.18.3"
-    static let requiredComponents = [
-        "Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc",
+/// These weights and the TinyASR library revision are reviewed together.
+/// Setup and bundling verify every file against the same manifest before the
+/// app loads local assets.
+enum TinyASRModelContract {
+    static let repository = "TelegramMessenger/TinyASR"
+    static let directoryName = "tinyasr-en-ru-uk"
+    static let backendVersion = "0.1.0-c2e03f2"
+    static let asrFileName = "en-ru-uk.tzf"
+    static let vadFileName = "silero_vad.onnx"
+    static let lidFileName = "tinylid.bin"
+    static let paraFileName = "tinypar.tpar"
+    static let requiredFiles = [
+        asrFileName,
+        vadFileName,
+        lidFileName,
+        paraFileName,
     ]
 
     static var manifestURL: URL {
         #if SWIFT_PACKAGE
             if Bundle.main.bundleURL.pathExtension != "app" {
-                return (Bundle.module.resourceURL ?? Bundle.module.bundleURL).appendingPathComponent("parakeet-model.json")
+                return (Bundle.module.resourceURL ?? Bundle.module.bundleURL)
+                    .appendingPathComponent("tinyasr-model.json")
             }
         #endif
-        return (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("parakeet-model.json")
+        return (Bundle.main.resourceURL ?? Bundle.main.bundleURL)
+            .appendingPathComponent("tinyasr-model.json")
     }
 }
 
-struct ParakeetModelManifest: Decodable, Sendable {
+struct TinyASRModelManifest: Decodable, Sendable {
     struct File: Decodable, Sendable {
         let path: String
         let size: UInt64
@@ -30,7 +40,7 @@ struct ParakeetModelManifest: Decodable, Sendable {
     let repository: String
     let revision: String
     let directory: String
-    let fluidAudioVersion: String
+    let tinyasrVersion: String
     let files: [File]
 }
 
@@ -50,7 +60,7 @@ struct DictateDependencyPreflight: Equatable, Sendable {
     let model: ResolvedDependencyPath
 
     var diagnosticSummary: String {
-        "Parakeet Ultra 0.6B; FluidAudio=\(ParakeetModelContract.sdkVersion); model source=\(model.source.rawValue)"
+        "TinyASR (\(TinyASRModelContract.directoryName)); backend=\(TinyASRModelContract.backendVersion); model source=\(model.source.rawValue)"
     }
 }
 
@@ -59,20 +69,17 @@ enum DictateDependencyPreflightFailure: Error, Equatable, Sendable {
     case missingModel(searchedPaths: [String])
     case invalidModel(path: String, reason: String)
     case modelLoadFailed(TranscriptionDiagnostic)
-    case unsupportedHardware
 
     var userMessage: String {
         switch self {
         case let .invalidOverride(variable, _, requirement):
-            "\(variable) must point to \(requirement). Fix or unset it, then retry Parakeet setup."
+            "\(variable) must point to \(requirement). Fix or unset it, then retry TinyASR setup."
         case .missingModel:
-            "Parakeet models are missing. Run ./setup.sh from the Dictate checkout, or reinstall Dictate."
+            "TinyASR models are missing. Run ./setup.sh from the Dictate checkout, or reinstall Dictate."
         case .invalidModel:
-            "Parakeet models are incomplete or invalid. Run ./setup.sh from the Dictate checkout, or reinstall Dictate."
+            "TinyASR models are incomplete or invalid. Run ./setup.sh from the Dictate checkout, or reinstall Dictate."
         case .modelLoadFailed:
-            "Parakeet could not load its models. Retry setup, or reinstall Dictate."
-        case .unsupportedHardware:
-            "Parakeet requires Apple Silicon. On an Apple Silicon Mac, turn off Open using Rosetta and reopen Dictate."
+            "TinyASR could not load its models. Retry setup, or reinstall Dictate."
         }
     }
 }
@@ -82,7 +89,7 @@ enum DictateDependencyPreflightResult: Equatable, Sendable {
     case failure(DictateDependencyPreflightFailure)
 }
 
-struct ParakeetResolverConfiguration: Sendable {
+struct TinyASRResolverConfiguration: Sendable {
     var environment: [String: String]
     var bundleResourceURL: URL?
     var executableURL: URL?
@@ -98,35 +105,42 @@ struct ParakeetResolverConfiguration: Sendable {
             currentDirectoryURL: URL(fileURLWithPath: FileManager.default.currentDirectoryPath),
             applicationSupportURL: FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support/Dictate", isDirectory: true),
-            manifestURL: ParakeetModelContract.manifestURL
+            manifestURL: TinyASRModelContract.manifestURL
         )
     }
 }
 
-protocol ParakeetModelResolving: Sendable {
+protocol TinyASRModelResolving: Sendable {
     func preflight() -> DictateDependencyPreflightResult
 }
 
-struct DictateDependencyResolver: ParakeetModelResolving {
-    let configuration: ParakeetResolverConfiguration
+struct DictateDependencyResolver: TinyASRModelResolving {
+    let configuration: TinyASRResolverConfiguration
 
-    init(configuration: ParakeetResolverConfiguration = .production) {
+    init(configuration: TinyASRResolverConfiguration = .production) {
         self.configuration = configuration
     }
 
     func preflight() -> DictateDependencyPreflightResult {
-        let manifest: ParakeetModelManifest
+        let manifest: TinyASRModelManifest
         do {
-            manifest = try JSONDecoder().decode(ParakeetModelManifest.self, from: Data(contentsOf: configuration.manifestURL))
+            manifest = try JSONDecoder().decode(
+                TinyASRModelManifest.self,
+                from: Data(contentsOf: configuration.manifestURL)
+            )
         } catch {
             return .failure(.invalidModel(path: configuration.manifestURL.path, reason: "model manifest is unreadable"))
         }
-        let requiredFiles = ParakeetModelContract.requiredComponents.map { $0 + "/coremldata.bin" } + ["parakeet_vocab.json"]
-        guard manifest.repository == ParakeetModelContract.repository,
-              manifest.directory == ParakeetModelContract.directoryName,
-              manifest.fluidAudioVersion == ParakeetModelContract.sdkVersion,
-              requiredFiles.allSatisfy({ required in manifest.files.contains { $0.path == required } }) else {
-            return .failure(.invalidModel(path: configuration.manifestURL.path, reason: "model manifest does not match the backend"))
+        guard manifest.repository == TinyASRModelContract.repository,
+              manifest.directory == TinyASRModelContract.directoryName,
+              manifest.tinyasrVersion == TinyASRModelContract.backendVersion,
+              TinyASRModelContract.requiredFiles.allSatisfy({ required in
+                  manifest.files.contains { $0.path == required }
+              }) else {
+            return .failure(.invalidModel(
+                path: configuration.manifestURL.path,
+                reason: "model manifest does not match the backend"
+            ))
         }
 
         if let override = configuration.environment["DICTATE_MODEL_PATH"], !override.isEmpty {
@@ -135,7 +149,7 @@ struct DictateDependencyResolver: ParakeetModelResolving {
                 return .failure(.invalidOverride(
                     variable: "DICTATE_MODEL_PATH",
                     path: url.path,
-                    requirement: "a complete Parakeet Ultra model directory (\(reason))"
+                    requirement: "a complete TinyASR model directory (\(reason))"
                 ))
             }
             return .ready(DictateDependencyPreflight(model: ResolvedDependencyPath(url: url, source: .override)))
@@ -161,7 +175,7 @@ struct DictateDependencyResolver: ParakeetModelResolving {
         var candidates: [ResolvedDependencyPath] = []
         func append(_ root: URL, source: DependencySearchSource) {
             let url = root.appendingPathComponent("models", isDirectory: true)
-                .appendingPathComponent(ParakeetModelContract.directoryName, isDirectory: true).standardizedFileURL
+                .appendingPathComponent(TinyASRModelContract.directoryName, isDirectory: true).standardizedFileURL
             if !candidates.contains(where: { $0.url == url }) {
                 candidates.append(ResolvedDependencyPath(url: url, source: source))
             }
@@ -186,7 +200,7 @@ struct DictateDependencyResolver: ParakeetModelResolving {
         return candidates
     }
 
-    private func validationFailure(at root: URL, manifest: ParakeetModelManifest) -> String? {
+    private func validationFailure(at root: URL, manifest: TinyASRModelManifest) -> String? {
         let fileManager = FileManager.default
         guard let values = try? root.resourceValues(forKeys: [.isDirectoryKey]), values.isDirectory == true else {
             return "directory is missing"

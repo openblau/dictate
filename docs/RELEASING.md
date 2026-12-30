@@ -2,12 +2,13 @@
 
 ## Supported Macs
 
-Dictate transcription requires macOS 14 or newer on native Apple Silicon
-(`arm64`). Every distributable app remains Universal 2 so Intel (`x86_64`) and
-Rosetta launches can show a clear unsupported-hardware message before model loading.
-The bundled Parakeet Core ML assets are architecture-neutral, but this integration
-supports inference only on Apple Silicon, using Core ML and the Neural Engine. `bundle.sh`, CI, and `release.sh` all
-reject an app whose executable does not contain exactly those two slices.
+Dictate transcription runs natively on macOS 14 or newer on both Apple Silicon
+(`arm64`) and Intel (`x86_64`) Macs. Every distributable app is Universal 2,
+linking the universal `TinyASR.xcframework` with architecture-specific SIMD
+kernels (`i8mm` / `dotprod` / NEON on `arm64`, `AVX-512` / `AVX2` / `AVX` on
+`x86_64`) alongside the architecture-neutral TinyASR quantized model pack.
+`bundle.sh`, CI, and `release.sh` all reject an app whose executable does not
+contain exactly those two slices.
 
 CI and releases run on the organization's self-hosted Apple Silicon Mac mini
 runners (labels `self-hosted, macOS, ARM64, macmini`). There is no Intel
@@ -39,10 +40,10 @@ target and warnings treated as errors before `lipo` creates the final binary.
   rechecked after archive verification and immediately before each publication
   transition. The archive is named
   `<CFBundleName>-<VERSION>.zip`.
-- `Dictate/Package.resolved` and `Dictate/Sources/Dictate/Resources/parakeet-model.json`
-  pin the built-in SDK and model assets and are included in immutable release
-  source verification. The bundle includes both SwiftPM resource bundles and
-  the reviewed model manifest.
+- `dependencies.env` and `Dictate/Sources/Dictate/Resources/tinyasr-model.json`
+  pin the built-in TinyASR library commit and model assets and are included in
+  immutable release source verification. The bundle includes SwiftPM resource
+  bundles and the reviewed model manifest.
 - `Dictate/Dictate.entitlements` is the reviewed, canonical entitlement set.
   The final signing command consumes it, and bundle verification compares the
   entitlements embedded in the code signature with that file.
@@ -121,9 +122,8 @@ explicit, versioned keys that include the runner's Xcode version. The gate cover
 
 - debug and release Universal 2 compilation with warnings as errors
 - all Swift and dependency fixture tests
-- native Parakeet model loading, final transcription, and live preview
-  on Apple Silicon, plus unsupported-hardware preflight for `x86_64` under
-  Rosetta
+- native TinyASR model loading, final transcription, and live preview
+  on both Apple Silicon (`arm64`) and Intel (`x86_64` under Rosetta)
 - shell syntax and source plist validation
 - SwiftLint and SwiftFormat using committed configuration
 - bundle executable, resources, model digest, canonical metadata, exact

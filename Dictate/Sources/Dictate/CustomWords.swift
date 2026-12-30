@@ -1,11 +1,10 @@
-import FluidAudio
 import Foundation
 
 /// One user-defined vocabulary entry.
-/// - Leave `heard` empty and fill `written` to boost acoustic recognition via
-///   CTC context-biasing (e.g. `""` → `"Bloxwap"`).
-/// - Fill both `heard` and `written` to boost `written` acoustically (with
-///   `heard` as an alias) and also apply an exact post-decode spelling override.
+/// - Leave `heard` empty and fill `written` to boost recognition via TinyASR's
+///   built-in BPE shallow-fusion context biasing (e.g. `""` -> `"Bloxwap"`).
+/// - Fill both `heard` and `written` to boost `written` during beam search and
+///   also apply an exact post-decode spelling override.
 struct CustomWord: Codable, Equatable, Identifiable, Sendable {
     var id = UUID()
     var heard: String
@@ -19,7 +18,7 @@ struct CustomWord: Codable, Equatable, Identifiable, Sendable {
         written.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Valid for acoustic CTC context-biasing whenever a target spelling exists.
+    /// Valid for TinyASR shallow-fusion context biasing whenever a target spelling exists.
     var isAcousticTerm: Bool {
         !trimmedWritten.isEmpty
     }
@@ -35,41 +34,19 @@ struct CustomWord: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-/// Converts Dictate's Custom Words list into a FluidAudio `CustomVocabularyContext`
-/// for acoustic CTC word spotting.
-enum CustomWordVocabularyBuilder {
-    static func buildContext(from words: [CustomWord]) -> CustomVocabularyContext? {
-        var termsByCanonical: [String: (written: String, aliases: [String])] = [:]
-        var orderedKeys: [String] = []
-
+/// Extracts deduplicated target spellings from Dictate's Custom Words list for
+/// TinyASR's built-in Aho-Corasick BPE context biasing.
+enum CustomWordContextBuilder {
+    static func phrases(from words: [CustomWord]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
         for word in words where word.isAcousticTerm {
             let written = word.trimmedWritten
-            let key = written.lowercased()
-            let heard = word.trimmedHeard
-
-            if var existing = termsByCanonical[key] {
-                if !heard.isEmpty,
-                   heard.lowercased() != key,
-                   !existing.aliases.contains(where: { $0.caseInsensitiveCompare(heard) == .orderedSame }) {
-                    existing.aliases.append(heard)
-                    termsByCanonical[key] = existing
-                }
-            } else {
-                orderedKeys.append(key)
-                let aliases = (!heard.isEmpty && heard.lowercased() != key) ? [heard] : []
-                termsByCanonical[key] = (written: written, aliases: aliases)
+            if seen.insert(written.lowercased()).inserted {
+                result.append(written)
             }
         }
-
-        let terms: [CustomVocabularyTerm] = orderedKeys.compactMap { key in
-            guard let entry = termsByCanonical[key] else { return nil }
-            return CustomVocabularyTerm(
-                text: entry.written,
-                aliases: entry.aliases.isEmpty ? nil : entry.aliases
-            )
-        }
-        guard !terms.isEmpty else { return nil }
-        return CustomVocabularyContext(terms: terms)
+        return result
     }
 }
 
@@ -92,9 +69,9 @@ enum CustomWordPreference {
     }
 }
 
-/// Applies exact custom-word replacement rules (`heard` → `written`) to
-/// recognizer output. Target-only acoustic terms (empty `heard`) are handled
-/// by `ContextBiasingService` and ignored here.
+/// Applies exact custom-word replacement rules (`heard` -> `written`) to
+/// recognizer output. Target-only terms (empty `heard`) are handled by
+/// TinyASR's built-in BPE context biasing and ignored here.
 struct CustomWordReplacer: Sendable {
     private struct Rule: @unchecked Sendable {
         let expression: NSRegularExpression

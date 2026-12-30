@@ -44,7 +44,7 @@ final class TranscriptionEngine: ObservableObject {
         let copyButtonTitle: String
 
         static let setup = ModelRecovery(
-            message: "Parakeet models are unavailable. Run setup from the Dictate checkout, or reinstall the app:",
+            message: "TinyASR models are unavailable. Run setup from the Dictate checkout, or reinstall the app:",
             command: "./setup.sh",
             copyButtonTitle: "Copy Setup Command"
         )
@@ -149,7 +149,7 @@ final class TranscriptionEngine: ObservableObject {
 
     /// Runs the canonical dependency preflight at launch and caches its typed
     /// result. Recording reuses this task/result; transcription also rechecks
-    /// the local asset layout before invoking Parakeet.
+    /// the local asset layout before invoking TinyASR.
     func prepareDependencies(forceRefresh: Bool = false) {
         guard currentSessionIdentifier == nil else {
             return
@@ -163,7 +163,7 @@ final class TranscriptionEngine: ObservableObject {
         transition(
             to: Presentation(
                 state: .starting,
-                statusText: "Loading Parakeet…"
+                statusText: "Loading TinyASR…"
             )
         )
         dependencyPresentationTask?.cancel()
@@ -206,7 +206,7 @@ final class TranscriptionEngine: ObservableObject {
 
     /// Synchronous lifecycle hook for normal application termination. Pending
     /// native work is cancelled and session audio is removed before returning.
-    /// An in-flight Core ML prediction may finish its current call; its result
+    /// An in-flight native decode may finish its current chunk; its result
     /// is discarded by the cancelled task and invalidated session.
     func cleanup() {
         invalidateCurrentSession()
@@ -243,7 +243,7 @@ final class TranscriptionEngine: ObservableObject {
         transition(
             to: Presentation(
                 state: .starting,
-                statusText: "Loading Parakeet…"
+                statusText: "Loading TinyASR…"
             )
         )
         activeTask = Task { @MainActor [weak self] in

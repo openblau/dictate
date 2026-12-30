@@ -4,7 +4,7 @@ extension TranscriptionEngine {
     static func presentation(
         for failure: DictateDependencyPreflightFailure
     ) -> Presentation {
-        Presentation(state: .failed, statusText: failure.userMessage, modelRecovery: failure == .unsupportedHardware ? nil : .setup)
+        Presentation(state: .failed, statusText: failure.userMessage, modelRecovery: .setup)
     }
 
     static func preflightFailureCategory(_ failure: DictateDependencyPreflightFailure) -> String {
@@ -13,7 +13,6 @@ extension TranscriptionEngine {
         case .missingModel: "missing-model"
         case .invalidModel: "invalid-model"
         case .modelLoadFailed: "model-load-failed"
-        case .unsupportedHardware: "unsupported-hardware"
         }
     }
 
@@ -52,7 +51,7 @@ extension TranscriptionEngine {
                 )
             }
         case .inferenceFailed:
-            Presentation(state: .failed, statusText: "Parakeet transcription failed. Please try again.")
+            Presentation(state: .failed, statusText: "TinyASR transcription failed. Please try again.")
         case .cancelled:
             Presentation(state: .failed, statusText: "Transcription was cancelled. Hold Right Option to try again.")
         }

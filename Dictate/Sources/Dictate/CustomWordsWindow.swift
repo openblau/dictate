@@ -1,5 +1,4 @@
 import AppKit
-import DictateSpeechCore
 import SwiftUI
 
 /// Holds the editable list and persists every change, so there is no Save step.
@@ -30,10 +29,6 @@ struct CustomWordsView: View {
 
     @FocusState private var focusedWrittenWord: UUID?
 
-    private var hasAcousticBooster: Bool {
-        LocalModelCatalog.isInstalled(.ctc110m)
-    }
-
     var body: some View {
         ScrollViewReader { scroll in
             VStack(alignment: .leading, spacing: 18) {
@@ -43,10 +38,8 @@ struct CustomWordsView: View {
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                             .accessibilityAddTraits(.isHeader)
                         Label(
-                            hasAcousticBooster
-                                ? "CTC acoustic context-biasing active + exact spelling overrides"
-                                : "Exact overrides active (install CTC-110M via dictate-bench for acoustic biasing)",
-                            systemImage: hasAcousticBooster ? "waveform.badge.magnifyingglass" : "textformat.abc"
+                            "TinyASR BPE context biasing active + exact spelling overrides",
+                            systemImage: "waveform.badge.magnifyingglass"
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -118,7 +111,7 @@ struct CustomWordsView: View {
                 }
 
                 Text(
-                    "Leave the left column blank for CTC acoustic biasing only, or fill both columns to also enforce an exact replacement. Changes apply on your next recording."
+                    "Leave the left column blank for TinyASR BPE context biasing only, or fill both columns to also enforce an exact replacement. Changes apply on your next recording."
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)

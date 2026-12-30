@@ -55,46 +55,43 @@ Run the model installer, cache, and release-source fixtures with:
 bash tests/dependency-tool-fixtures.sh
 ```
 
-After installing the pinned weights, exercise real final transcription and live
-preview without recording the microphone or posting keystrokes:
+After building the pinned `TinyASR.xcframework` and installing the pinned
+weights, exercise real final transcription and live preview without recording
+the microphone or posting keystrokes:
 
 ```sh
+./scripts/build-tinyasr.sh
 ./scripts/dependency-tool.sh install-model
-DICTATE_PARAKEET_SMOKE_TEST=1 swift test --package-path Dictate --filter ParakeetIntegrationTests
+DICTATE_TINYASR_SMOKE_TEST=1 swift test --package-path Dictate --filter TinyASRIntegrationTests
 ```
 
-These checks use the pinned Parakeet Ultra assets in `models/parakeet-ultra-coreml`
-and the SDK's Ultra decoder path. When upgrading from v2, update or unset an old
-`DICTATE_MODEL_PATH` override before running them. The installer verifies the
-Ultra manifest independently of any previous v2 cache.
-The real-model suite also repeats the public fixture across more than 30 seconds
-and checks that every passage survives Ultra's 15-second decoding windows.
+These checks use the pinned TinyASR assets in `models/tinyasr-en-ru-uk`
+(`en-ru-uk.tzf`, `silero_vad.onnx`, `tinylid.bin`, `tinypar.tpar`). When
+migrating from Parakeet, unset any `DICTATE_MODEL_PATH` override pointing at
+`parakeet-ultra-coreml`. The real-model suite repeats the public fixture across
+more than 30 seconds and checks that every passage survives long-form
+bounded-window file decoding and live streaming drafts.
 
-The smoke test reports short-draft latency, batch transcription time, and the
-windowed draft and release-to-final times. It always checks final and draft
-transcripts, including a draft from a still-open capture and every passage after
-the live preview locks earlier speech at a pause. Shared CI runners have variable
-load and Core ML warm-up costs, so wall-clock latency is diagnostic. On an
-otherwise idle native Apple Silicon Mac, enforce the
-two-second draft latency budget with:
+The smoke test reports short-draft latency, batch transcription time, and live
+streaming draft timings. It always checks final and draft transcripts, including
+a draft from a still-open capture. Shared CI runners have variable load, so
+wall-clock latency is diagnostic. On an otherwise idle native Apple Silicon Mac,
+enforce the two-second draft latency budget with:
 
 ```sh
-DICTATE_PARAKEET_SMOKE_TEST=1 DICTATE_PARAKEET_LATENCY_TEST=1 swift test --package-path Dictate --filter ParakeetIntegrationTests
+DICTATE_TINYASR_SMOKE_TEST=1 DICTATE_TINYASR_LATENCY_TEST=1 swift test --package-path Dictate --filter TinyASRIntegrationTests
 ```
 
 The integration fixture `tests/fixtures/jfk.wav` comes from
 `ggml-org/whisper.cpp` at commit `9386f239401074690479731c1e41683fbbeac557`
 (`samples/jfk.wav`, SHA-256 `59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e`).
-It contains public speech, not a user's recording. Native CI runs real inference on
-Apple Silicon and tests the unsupported-hardware preflight for `x86_64` under
-Rosetta. Core ML
-prediction with these assets crashed under Rosetta during local verification;
-Dictate rejects x86_64 inference before loading any model.
+It contains public speech, not a user's recording. CI runs real TinyASR
+inference on both Apple Silicon (`arm64`) and `x86_64` under Rosetta.
 
 Useful focused commands include:
 
 ```sh
-swift test --package-path Dictate --filter ParakeetTranscriberTests
+swift test --package-path Dictate --filter TinyASRTranscriberTests
 swift test --package-path Dictate --filter TranscriptionEngineStateTests
 swift test --package-path Dictate --filter TextDeliveryTests
 swift test --package-path Dictate --filter PrivacyLoggingTests

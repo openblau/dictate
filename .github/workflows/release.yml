@@ -44,19 +44,27 @@ jobs:
           xcode_version="$(xcodebuild -version | sed -n '1s/^Xcode //p')"
           test -n "$xcode_version"
           echo "DICTATE_XCODE_VERSION=$xcode_version" >> "$GITHUB_ENV"
+          echo "DICTATE_CI_TOOL_CACHE=$RUNNER_TEMP/dictate-tools" >> "$GITHUB_ENV"
 
-      - name: Restore explicit SwiftPM and TinyASR caches
+      - name: Restore explicit SwiftPM, TinyASR, and tool caches
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             Dictate/.build
             Dictate/Vendor
-          key: dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-${{ hashFiles('Dictate/Package.swift', 'dependencies.env') }}
+            ${{ runner.temp }}/dictate-tools
+          key: dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-${{ hashFiles('Dictate/Package.swift', 'dependencies.env', 'scripts/install-ci-rust.sh') }}
           restore-keys: |
             dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-
 
-      - name: Build pinned Universal TinyASR native library
-        run: ./scripts/build-tinyasr.sh
+      - name: Install digest-pinned Rust toolchain and build TinyASR
+        run: |
+          rust_bin="$(./scripts/install-ci-rust.sh)"
+          echo "$rust_bin" >> "$GITHUB_PATH"
+          export PATH="$rust_bin:$PATH"
+          rustc --version
+          cargo --version
+          ./scripts/build-tinyasr.sh
 
       - name: Restore digest-keyed model cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

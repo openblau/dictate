@@ -38,8 +38,6 @@ jobs:
           sw_vers
           xcodebuild -version
           swift --version
-          rustc --version
-          cargo --version
           xcode_version="$(xcodebuild -version | sed -n '1s/^Xcode //p')"
           test -n "$xcode_version"
           echo "DICTATE_XCODE_VERSION=$xcode_version" >> "$GITHUB_ENV"
@@ -54,12 +52,18 @@ jobs:
             Dictate/.build
             Dictate/Vendor
             ${{ runner.temp }}/dictate-tools
-          key: dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-${{ hashFiles('Dictate/Package.swift', 'dependencies.env') }}
+          key: dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-${{ hashFiles('Dictate/Package.swift', 'dependencies.env', 'scripts/install-ci-rust.sh') }}
           restore-keys: |
             dictate-v3-${{ runner.os }}-${{ runner.arch }}-xcode-${{ env.DICTATE_XCODE_VERSION }}-
 
-      - name: Build pinned Universal TinyASR native library
-        run: ./scripts/build-tinyasr.sh
+      - name: Install digest-pinned Rust toolchain and build TinyASR
+        run: |
+          rust_bin="$(./scripts/install-ci-rust.sh)"
+          echo "$rust_bin" >> "$GITHUB_PATH"
+          export PATH="$rust_bin:$PATH"
+          rustc --version
+          cargo --version
+          ./scripts/build-tinyasr.sh
 
       - name: Install digest-pinned lint tools
         run: |
@@ -157,16 +161,25 @@ jobs:
           sw_vers
           xcodebuild -version
           swift --version
-          rustc --version
+          echo "DICTATE_CI_TOOL_CACHE=$RUNNER_TEMP/dictate-tools" >> "$GITHUB_ENV"
 
-      - name: Restore TinyASR XCFramework cache
+      - name: Restore TinyASR XCFramework and Rust cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: Dictate/Vendor
-          key: dictate-tinyasr-xcf-${{ runner.os }}-${{ hashFiles('dependencies.env', 'Dictate/Info.plist') }}
+          path: |
+            Dictate/Vendor
+            ${{ runner.temp }}/dictate-tools
+          key: dictate-tinyasr-xcf-${{ runner.os }}-${{ hashFiles('dependencies.env', 'Dictate/Info.plist', 'scripts/install-ci-rust.sh') }}
 
       - name: Build pinned Universal TinyASR native library
-        run: ./scripts/build-tinyasr.sh
+        run: |
+          if ! ./scripts/build-tinyasr.sh; then
+            rust_bin="$(./scripts/install-ci-rust.sh)"
+            echo "$rust_bin" >> "$GITHUB_PATH"
+            export PATH="$rust_bin:$PATH"
+            rustc --version
+            ./scripts/build-tinyasr.sh
+          fi
 
       - name: Restore reviewed TinyASR weights
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

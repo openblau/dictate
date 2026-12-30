@@ -47,14 +47,21 @@ if [[ "${DICTATE_FORCE_REBUILD_TINYASR:-0}" != '1' && -d "$XCFRAMEWORK_PATH" && 
     fi
 fi
 
-for command_name in git cargo rustc rustup lipo xcodebuild plutil; do
+if ! command -v cargo >/dev/null 2>&1 && [[ -d "${HOME:-}/.cargo/bin" ]]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+fi
+
+for command_name in git cargo rustc lipo xcodebuild plutil; do
     command -v "$command_name" >/dev/null 2>&1 || \
         fail "required build tool is unavailable: $command_name (install Rust via https://rustup.rs)"
 done
 
-INSTALLED_TARGETS="$(rustup target list --installed)"
+RUST_SYSROOT="$(rustc --print sysroot)"
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    if ! grep -Fxq "$target" <<< "$INSTALLED_TARGETS"; then
+    if [[ ! -d "$RUST_SYSROOT/lib/rustlib/$target/lib" ]]; then
+        command -v rustup >/dev/null 2>&1 || \
+            fail "missing Rust target $target and rustup is unavailable"
         echo "==> Installing Rust target $target..."
         rustup target add "$target"
     fi
